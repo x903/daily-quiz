@@ -11,6 +11,8 @@
     var sessionToken = root.getAttribute('data-session') || '';
     var loggedIn = root.getAttribute('data-logged-in') === '1';
     var bankStatus = root.getAttribute('data-bank-status') || '';
+    // 按大纲组卷的场次（v1.2）：由 session.scope_json 识别，重练时按同一 scope 重新组卷
+    var syllabusScope = null;
 
     var loading = document.getElementById('exam-loading');
     var gate = document.getElementById('exam-gate');
@@ -278,10 +280,49 @@
         } catch (e) { /* 老浏览器忽略 */ }
     }
 
+    function applyScopeMode(session) {
+        var raw = session.scope_json || {};
+        if (!raw || raw.type !== 'syllabus') return;
+        syllabusScope = {
+            type: 'syllabus',
+            syllabus_id: Number(session.syllabus_id || raw.syllabus_id || 0),
+            domain_codes: Array.isArray(raw.domain_codes) ? raw.domain_codes : [],
+            node_ids: Array.isArray(raw.node_ids) ? raw.node_ids : [],
+            count: Number(raw.count || session.total || 20),
+            types: raw.types || 'mixed'
+        };
+        var certName = (bank && bank.cert_name) || '';
+        var titleEl = document.querySelector('.bank-exam-title h1');
+        if (titleEl) titleEl.textContent = '按大纲练习 · ' + (certName || '认证题库');
+        var subEl = document.querySelector('.bank-exam-title p');
+        var applied = raw.applied || {};
+        var appliedText = Object.keys(applied).map(function (code) {
+            return code + ' ' + applied[code] + ' 题';
+        }).join(' · ');
+        if (subEl) {
+            subEl.innerHTML = '当前范围：<b>按大纲权重组卷' + (appliedText ? '（' + esc(appliedText) + '）' : '') +
+                '</b><span class="bank-exam-sep">|</span>第 <b id="exam-index">1</b>/' +
+                esc(session.total) + ' 题';
+        }
+        var metaEl = document.querySelector('.bank-exam-meta');
+        if (metaEl) {
+            var byType = raw.by_type || {};
+            metaEl.innerHTML =
+                '<span>按大纲组卷 · ' + esc(raw.syllabus_version || '') + '</span>' +
+                '<span>单选 ' + esc(byType.single || 0) + ' · 多选 ' + esc(byType.multiple || 0) + '</span>' +
+                '<span>满分 ' + esc(session.total) + ' 分</span>' +
+                '<span>' + esc(session.duration_minutes || 0) + ' 分钟</span>' +
+                '<span class="bank-scope-tag">同一主题库当日只计一次积分</span>';
+        }
+    }
+
     function handleSession(session) {
         if (!session) {
             showError('试卷数据为空');
             return;
+        }
+        if (session.scope_json && session.scope_json.type === 'syllabus') {
+            applyScopeMode(session);
         }
         if (session.status === 'submitted') {
             state.session = session;
@@ -451,13 +492,13 @@
                 '</div>' +
                 '<div class="bank-result-copy">' +
                     '<span class="bank-result-badge ' + (passed ? 'is-pass' : 'is-fail') + '">' + badge + '</span>' +
-                    '<h2>' + esc(bank.name) + ' · 练习完成</h2>' +
+                    '<h2>' + esc(syllabusScope ? ('按大纲练习 · ' + (bank.cert_name || '') ) : bank.name) + ' · 练习完成</h2>' +
                     '<p>满分 ' + esc(result.total_score) + ' 分，合格线 ' + esc(result.pass_score) + ' 分。' +
                     '本场共 ' + esc(result.total) + ' 题，答对 ' + esc(result.correct) + ' 题。</p>' +
                     (result.points_awarded > 0
                         ? '<p class="muted">本场获得 <b>' + esc(result.points_awarded) +
                             '</b> 积分，已计入日 / 周 / 月榜（同一题库每天只计一次）。</p>'
-                        : '<p class="muted">本场未产生积分：同一题库每天只计一次，且需答完 60% 以上。</p>') +
+                        : '<p class="muted">本场未产生积分：本场没有答对题目，或同一题库当天已经计过分（同一题库每天只计一次）。</p>') +
                     reasonTip +
                     '<div class="bank-result-stats">' + stats + '</div>' +
                     '<div class="bank-result-actions">' +
@@ -504,10 +545,19 @@
                 retryBtn.disabled = true;
                 retryBtn.textContent = '正在准备…';
                 try {
-                    var sessionNew = await api('/banks/' + encodeURIComponent(bank.slug) + '/start', {
-                        method: 'POST',
-                        body: JSON.stringify({ restart: true })
-                    });
+                    var sessionNew;
+                    if (syllabusScope) {
+                        var scoped = await api('/sessions', {
+                            method: 'POST',
+                            body: JSON.stringify({ scope: syllabusScope, cert_path: bank.cert_path || '' })
+                        });
+                        sessionNew = scoped.session || scoped;
+                    } else {
+                        sessionNew = await api('/banks/' + encodeURIComponent(bank.slug) + '/start', {
+                            method: 'POST',
+                            body: JSON.stringify({ restart: true })
+                        });
+                    }
                     updateUrl('');
                     handleSession(sessionNew);
                     window.scrollTo({ top: 0, behavior: 'smooth' });

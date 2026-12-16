@@ -1,0 +1,94 @@
+{% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='interview.css', v=asset_version) }}">
+{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="面包屑">
+    {% for c in crumbs %}
+        {% if not loop.last %}<a href="{{ c.url }}">{{ c.label }}</a><span class="breadcrumb-sep">/</span>
+        {% else %}<span class="breadcrumb-current">{{ c.label }} · 刷题</span>{% endif %}
+    {% endfor %}
+</nav>
+
+<div class="iv-practice" data-page="practice"
+     data-slug="{{ leaf.direction_slug }}"
+     data-direction-name="{{ leaf.direction_name }}"
+     data-initial-q="{{ initial_q }}"
+     data-logged-in="1">
+
+    <section class="iv-practice-head">
+        <div class="iv-practice-title">
+            <span class="eyebrow">INTERVIEW PRACTICE</span>
+            <h1>{{ leaf.direction_name }}面试题刷题</h1>
+            <p class="iv-hero-sub">{{ leaf.summary }}</p>
+        </div>
+        <div class="iv-progress-panel" data-progress-panel>
+            <div class="iv-progress-main"><b data-progress-mastery>{{ stats.mastery }}</b><span>% 掌握度</span></div>
+            <div class="iv-mastery-bar" aria-hidden="true"><i data-progress-bar style="width: {{ stats.mastery }}%"></i></div>
+            <p class="iv-progress-meta" data-progress-meta>
+                共 {{ stats.total }} 题 · 已自评 {{ stats.rated }} · 已掌握 {{ stats.mastered }} · 待复习 {{ stats.due }}
+            </p>
+        </div>
+    </section>
+
+    <nav class="iv-direction-switch" aria-label="切换面试方向">
+        {% for d in directions %}
+        <a href="/interview/{{ d.slug }}/practice"
+           class="iv-direction-pill{% if d.slug == leaf.direction_slug %} is-active{% endif %}">
+            {{ d.name }}<em>{{ d.total }}</em>
+        </a>
+        {% endfor %}
+    </nav>
+
+    <section class="iv-practice-bar">
+        <div class="iv-filter-tabs" role="tablist" aria-label="题目筛选">
+            <button type="button" class="iv-filter is-active" data-filter="all">全部优先</button>
+            <button type="button" class="iv-filter" data-filter="unmastered">未掌握</button>
+            <button type="button" class="iv-filter" data-filter="due">到期复习</button>
+        </div>
+        <div class="iv-practice-tools">
+            <span class="iv-tool-tip">快捷键：↑/↓ 切题 · Enter 展开/收起 · 1/2/3 自评</span>
+            <button type="button" class="btn btn-ghost btn-sm" data-shuffle>换一批</button>
+        </div>
+    </section>
+
+    <div class="iv-practice-notice" data-practice-notice hidden></div>
+
+    <div class="iv-list iv-list-practice" data-interview-list aria-live="polite">
+        <div class="iv-loading">正在加载题目…</div>
+    </div>
+
+    <nav class="iv-pager" data-interview-pager hidden aria-label="分页"></nav>
+
+    <section class="iv-practice-foot">
+        <a class="btn btn-ghost btn-sm" href="/interview/{{ leaf.direction_slug }}">查看本方向全部题目</a>
+        <a class="btn btn-ghost btn-sm" href="/interview">切换其他方向</a>
+    </section>
+</div>
+
+<template id="iv-card-tpl">
+    <article class="iv-card iv-card-practice" tabindex="0">
+        <header class="iv-card-head">
+            <span class="iv-index" data-slot="index"></span>
+            <span class="diff-tag" data-slot="level"></span>
+            <span class="iv-card-tops" data-slot="tops"></span>
+            <span class="iv-rating-tag is-none" data-slot="rating">未自评</span>
+        </header>
+        <h3 class="iv-question" data-slot="question"></h3>
+        <div class="iv-card-actions">
+            <button type="button" class="btn btn-sm iv-reveal-btn" data-slot="reveal">查看参考答案</button>
+            <span class="iv-card-hint" data-slot="hint"></span>
+        </div>
+        <div class="iv-answer" data-slot="answer" hidden></div>
+        <div class="iv-rate" data-slot="rate" hidden>
+            <span class="iv-rate-label">这道题你答得怎么样？</span>
+            <button type="button" class="iv-rate-btn" data-rate="1">没答上来<em>1 天后复习</em></button>
+            <button type="button" class="iv-rate-btn" data-rate="2">答得模糊<em>3 天后复习</em></button>
+            <button type="button" class="iv-rate-btn" data-rate="3">答得清楚<em>30 天后复习</em></button>
+        </div>
+    </article>
+</template>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='interview.js', v=asset_version) }}"></script>
+{% endblock %}

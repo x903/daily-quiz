@@ -170,6 +170,9 @@ services:
     ports:
       - "${WEB_PORT:-5000}:5000"
       - "8080:5000"
+    volumes:
+      # 首页广告 Banner 图片：重建容器后管理员上传的素材不丢失
+      - banner_uploads:/app/static/uploads/banners
     # 1 核机器：1 个 worker + 4 线程比多进程更省内存，也避免上下文切换
     mem_limit: 256m
     cpus: "0.9"
@@ -184,3 +187,5 @@ volumes:
   # 显式固定卷名：项目目录改名 / 换 compose 项目名也不会挂到新的空卷
   mysql_data:
     name: daily-quiz_mysql_data
+  banner_uploads:
+    name: daily-quiz_banner_uploads

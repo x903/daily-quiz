@@ -12,10 +12,11 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, time
 from decimal import Decimal
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 
 import admin_logic
 import bank
@@ -23,11 +24,13 @@ import admin_service
 import auth
 import captcha
 import db
+import home_banners
 import models
 import navigation
 import practice_bank
 import score_manager
 import security
+import syllabus
 import wrong_book
 
 api_admin = Blueprint("api_admin", __name__, url_prefix="/api/admin")
@@ -597,16 +600,34 @@ def question_delete(question_id):
 @api_admin.route("/bank/import", methods=["POST"])
 @security.api_admin_required
 def bank_import():
-    """认证题库导入：必须选择三级认证分类（category_id）。"""
+    """认证题库 / 面试题库导入。
+
+    - exam（默认）：必须选择三级认证分类，导入后双写旧题库并生成已发布模拟题库；
+    - interview：选择面试方向（category_id 或 slug），解析开放问答题并生成
+      bank_mode='interview' 的面试刷题集，不写旧题库 questions。
+    """
     payload = request.get_json(silent=True) if request.is_json else request.form
     payload = payload or {}
+    bank_mode = str(payload.get("bank_mode") or "exam").strip().lower()
+    if bank_mode not in ("exam", "interview"):
+        bank_mode = "exam"
     try:
         category_id = int(payload.get("category_id") or 0)
     except (TypeError, ValueError):
         category_id = 0
+    if not category_id and bank_mode == "interview":
+        direction = str(payload.get("slug") or payload.get("direction") or "").strip()
+        if direction:
+            cat = bank.get_category_by_path(f"interview/{direction}")
+            category_id = int(cat["id"]) if cat else 0
     category = bank.get_category(category_id) if category_id else None
     if not category:
-        return fail("请选择要导入的认证分类", 400, "VALIDATION")
+        return fail("请选择要导入的认证分类" if bank_mode == "exam"
+                    else "请选择要导入的面试方向", 400, "VALIDATION")
+    if bank_mode == "interview" and category.get("vendor_slug") != "interview":
+        return fail("面试题只能导入到面试题库方向", 400, "VALIDATION")
+    if bank_mode == "exam" and category.get("vendor_slug") == "interview":
+        return fail("面试题库方向只能按面试题模式导入", 400, "VALIDATION")
 
     uploaded = request.files.get("file")
     text, filename, fmt, error = admin_service.read_uploaded_file(uploaded)
@@ -618,6 +639,41 @@ def bank_import():
         return fail("请上传文件或粘贴题目内容", 400, "EMPTY")
     fmt = str(payload.get("fmt") or "").strip() or fmt or admin_service.detect_format(filename, text)
     overwrite = str(payload.get("overwrite") or "") in ("1", "true", "on")
+
+    if bank_mode == "interview":
+        try:
+            if overwrite:
+                practice_bank.delete_auto_import_banks(category_id, bank_mode="interview")
+            mirrored = practice_bank.import_interview_as_bank(
+                category, text, filename=filename,
+            )
+        except Exception as exc:
+            return fail(f"面试题导入失败：{exc}", 400, "IMPORT_FAILED")
+        practice = {
+            "created": bool(mirrored.get("created")),
+            "inserted": int(mirrored.get("inserted") or 0),
+            "failed": len(mirrored.get("failed") or []),
+            "name": (mirrored.get("bank") or {}).get("name", ""),
+            "reason": mirrored.get("reason", ""),
+            "publish_errors": mirrored.get("publish_errors") or [],
+        }
+        result = {
+            "imported": practice["inserted"] if practice["created"] else 0,
+            "failed": practice["failed"],
+            "errors": mirrored.get("failed") or [],
+            "category": category["cert_name"],
+            "bank_mode": "interview",
+            "practice_bank": practice,
+        }
+        if practice["created"]:
+            message = (
+                f"已向「{category['cert_name']}」导入 {practice['inserted']} 道面试题，"
+                f"并发布面试题库「{practice['name']}」"
+            )
+        else:
+            message = f"面试题导入失败：{practice['reason'] or '没有可导入的题目'}"
+        return ok(result, message)
+
     try:
         result = bank.import_questions(text, category_id, fmt=fmt, overwrite=overwrite)
     except ValueError as exc:
@@ -628,7 +684,7 @@ def bank_import():
     practice = {"created": False, "inserted": 0, "failed": 0, "name": "", "reason": ""}
     try:
         if overwrite:
-            practice_bank.delete_auto_import_banks(category_id)
+            practice_bank.delete_auto_import_banks(category_id, bank_mode="exam")
         mirrored = practice_bank.import_paper_as_bank(
             category, text, fmt=fmt, filename=filename,
         )
@@ -642,6 +698,7 @@ def bank_import():
         }
     except Exception as exc:  # 模拟题库失败不回滚旧题库导入，但要把原因回传
         practice["reason"] = str(exc)
+    result["bank_mode"] = "exam"
     result["practice_bank"] = practice
 
     if practice["created"]:
@@ -897,3 +954,236 @@ def _int_or_zero(value) -> int:
         return int(float(value))
     except (TypeError, ValueError):
         return 0
+
+
+# ---------------------------------------------------------------------------
+# v1.2 考试大纲：列表 / 详情 / 保存 / 发布 / 克隆 / 下线 / 挂载 / 缺口 / 导出
+# ---------------------------------------------------------------------------
+def _syllabus_fail(exc: syllabus.SyllabusError):
+    return fail(exc.message, exc.status, exc.code, **exc.extra)
+
+
+def _admin_name() -> str:
+    admin = security.resolve_current_admin()
+    return admin["username"] if admin else ""
+
+
+@api_admin.route("/syllabi", methods=["GET"])
+@security.api_admin_required
+def syllabi_list():
+    gap_flag = str(request.args.get("gap") or "").strip().lower() in ("1", "true", "yes", "on")
+    vendor = (request.args.get("vendor") or "").strip()
+    status = (request.args.get("status") or "").strip()
+    q = (request.args.get("q") or "").strip()
+    page = _int_or_zero(request.args.get("page") or 1) or 1
+    page_size = _int_or_zero(request.args.get("page_size") or 20) or 20
+    data = syllabus.admin_list(
+        gap=gap_flag, vendor=vendor, status=status, q=q, page=page, page_size=page_size,
+    )
+    return ok(data)
+
+
+@api_admin.route("/syllabi/export", methods=["GET"])
+@security.api_admin_required
+def syllabi_export():
+    gap_flag = str(request.args.get("gap") or "").strip().lower() in ("1", "true", "yes", "on")
+    csv_text = syllabus.export_gaps_csv(
+        gap=gap_flag,
+        vendor=(request.args.get("vendor") or "").strip(),
+        status=(request.args.get("status") or "").strip(),
+        q=(request.args.get("q") or "").strip(),
+    )
+    resp = Response(csv_text, mimetype="text/csv; charset=utf-8")
+    resp.headers["Content-Disposition"] = (
+        "attachment; filename=syllabus-gaps.csv; "
+        "filename*=UTF-8''%E8%80%83%E7%BA%B2%E7%BC%BA%E5%8F%A3%E6%B8%85%E5%8D%95.csv"
+    )
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
+@api_admin.route("/syllabi", methods=["POST"])
+@security.api_admin_required
+def syllabi_create():
+    try:
+        detail = syllabus.create_syllabus(_payload(), operator=_admin_name())
+    except syllabus.SyllabusError as exc:
+        return _syllabus_fail(exc)
+    return ok({"syllabus": detail, "id": detail["id"]}, "大纲草稿已创建")
+
+
+@api_admin.route("/syllabi/<int:syllabus_id>", methods=["GET"])
+@security.api_admin_required
+def syllabi_detail(syllabus_id):
+    try:
+        detail = syllabus.get_detail(syllabus_id)
+    except syllabus.SyllabusError as exc:
+        return _syllabus_fail(exc)
+    return ok({"syllabus": detail})
+
+
+@api_admin.route("/syllabi/<int:syllabus_id>", methods=["POST", "PUT"])
+@security.api_admin_required
+def syllabi_save(syllabus_id):
+    try:
+        detail = syllabus.save_syllabus(syllabus_id, _payload(), operator=_admin_name())
+    except syllabus.SyllabusError as exc:
+        return _syllabus_fail(exc)
+    return ok({"syllabus": detail}, "大纲已保存")
+
+
+@api_admin.route("/syllabi/<int:syllabus_id>/publish", methods=["POST"])
+@security.api_admin_required
+def syllabi_publish(syllabus_id):
+    try:
+        detail = syllabus.publish_syllabus(syllabus_id, operator=_admin_name())
+    except syllabus.SyllabusError as exc:
+        return _syllabus_fail(exc)
+    return ok({"syllabus": detail}, f"已发布为现行大纲 {detail['version']}，旧版本已自动下线")
+
+
+@api_admin.route("/syllabi/<int:syllabus_id>/clone", methods=["POST"])
+@security.api_admin_required
+def syllabi_clone(syllabus_id):
+    version = str(_payload().get("version") or "").strip()
+    try:
+        detail = syllabus.clone_syllabus(syllabus_id, version, operator=_admin_name())
+    except syllabus.SyllabusError as exc:
+        return _syllabus_fail(exc)
+    return ok({"syllabus": detail, "id": detail["id"]}, f"已复制为草稿 {detail['version']}")
+
+
+@api_admin.route("/syllabi/<int:syllabus_id>/retire", methods=["POST"])
+@security.api_admin_required
+def syllabi_retire(syllabus_id):
+    try:
+        detail = syllabus.retire_syllabus(syllabus_id, operator=_admin_name())
+    except syllabus.SyllabusError as exc:
+        return _syllabus_fail(exc)
+    return ok({"syllabus": detail}, "大纲已下线，认证页将回退到认证介绍里的考试方向")
+
+
+@api_admin.route("/syllabi/<int:syllabus_id>/bind", methods=["POST"])
+@security.api_admin_required
+def syllabi_bind(syllabus_id):
+    payload = _payload()
+    raw_ids = payload.get("question_ids") or []
+    if isinstance(raw_ids, str):
+        raw_ids = [part for part in re.split(r"[\s,，]+", raw_ids) if part.strip()]
+    try:
+        detail = syllabus.bind_questions(
+            syllabus_id,
+            raw_ids,
+            node_id=_int_or_zero(payload.get("node_id")),
+            operator=_admin_name(),
+            bank_id=_int_or_zero(payload.get("bank_id")),
+        )
+    except syllabus.SyllabusError as exc:
+        return _syllabus_fail(exc)
+    parts = []
+    if _int_or_zero(payload.get("bank_id")):
+        parts.append("题库已关联到大纲")
+    if raw_ids:
+        parts.append("已挂载" if _int_or_zero(payload.get("node_id")) else "已解绑")
+        parts.append(f" {len(raw_ids)} 道题")
+    return ok({"syllabus": detail}, "，".join(parts) or "已保存")
+
+
+@api_admin.route("/syllabi/<int:syllabus_id>/gaps", methods=["GET"])
+@security.api_admin_required
+def syllabi_gaps(syllabus_id):
+    try:
+        data = syllabus.gaps(syllabus_id)
+    except syllabus.SyllabusError as exc:
+        return _syllabus_fail(exc)
+    return ok(data)
+
+
+# ---------------------------------------------------------------------------
+# v2.3 首页广告位：列表 / 上传图片 / 新增 / 编辑 / 启停 / 删除
+# ---------------------------------------------------------------------------
+def _banner_fail(exc: home_banners.BannerError):
+    return fail(exc.message, exc.status, exc.code)
+
+
+def _banner_admin_id() -> int:
+    admin = security.resolve_current_admin()
+    return int(admin["id"]) if admin else 0
+
+
+@api_admin.route("/banners", methods=["GET"])
+@security.api_admin_required
+def banners_list():
+    return ok(home_banners.admin_list(
+        status=str(request.args.get("status") or "").strip(),
+        page=max(1, _int_or_zero(request.args.get("page")) or 1),
+        page_size=max(1, min(100, _int_or_zero(request.args.get("page_size")) or 20)),
+    ))
+
+
+@api_admin.route("/banners/upload", methods=["POST"])
+@security.api_admin_required
+def banners_upload():
+    try:
+        url = home_banners.save_upload(request.files.get("image") or request.files.get("file"))
+    except home_banners.BannerError as exc:
+        return _banner_fail(exc)
+    return ok({"image_url": url}, "图片已上传")
+
+
+@api_admin.route("/banners", methods=["POST"])
+@security.api_admin_required
+def banners_create():
+    data = _payload()
+    if isinstance(data, dict) and data.get("image_base64"):
+        # 兼容先上传再保存的流程：前端已有 image_url 时无需走 base64。
+        data = dict(data)
+        data.pop("image_base64", None)
+    try:
+        detail = home_banners.create_banner(data, operator_id=_banner_admin_id())
+    except home_banners.BannerError as exc:
+        return _banner_fail(exc)
+    return ok({"banner": detail, "id": detail["id"]}, "广告已创建")
+
+
+@api_admin.route("/banners/<int:banner_id>", methods=["GET"])
+@security.api_admin_required
+def banners_detail(banner_id):
+    try:
+        return ok(home_banners.get_detail(banner_id))
+    except home_banners.BannerError as exc:
+        return _banner_fail(exc)
+
+
+@api_admin.route("/banners/<int:banner_id>", methods=["PUT", "POST"])
+@security.api_admin_required
+def banners_update(banner_id):
+    try:
+        detail = home_banners.update_banner(banner_id, _payload())
+    except home_banners.BannerError as exc:
+        return _banner_fail(exc)
+    return ok({"banner": detail}, "广告已保存")
+
+
+@api_admin.route("/banners/<int:banner_id>/toggle", methods=["POST"])
+@security.api_admin_required
+def banners_toggle(banner_id):
+    status = str(_payload().get("status") or "").strip()
+    if not status:
+        current = home_banners.get_detail(banner_id)["status"]
+        status = "disabled" if current == "enabled" else "enabled"
+    try:
+        detail = home_banners.set_status(banner_id, status)
+    except home_banners.BannerError as exc:
+        return _banner_fail(exc)
+    return ok({"banner": detail}, "已启用" if status == "enabled" else "已停用")
+
+
+@api_admin.route("/banners/<int:banner_id>", methods=["DELETE"])
+@security.api_admin_required
+def banners_delete(banner_id):
+    try:
+        home_banners.delete_banner(banner_id)
+    except home_banners.BannerError as exc:
+        return _banner_fail(exc)
+    return ok(None, "广告已删除")

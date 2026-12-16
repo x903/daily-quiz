@@ -29,7 +29,7 @@ os.environ["SITE_BASE_URL"] = "https://quiz.example.com"
 from app import app  # noqa: E402
 import catalog  # noqa: E402
 
-PUBLIC_PAGES = ["/", "/daily-quiz", "/ranking", "/cert/aliyun", "/cert/aliyun/acp",
+PUBLIC_PAGES = ["/", "/daily-quiz", "/cert/aliyun", "/cert/aliyun/acp",
                 "/cert/aliyun/acp/cloud", "/cert/huawei/datacom/hcip", "/cert/cisco/ccna"]
 
 
@@ -123,8 +123,9 @@ def main() -> None:
     sitemap = body("/sitemap.xml", anon)
     assert sitemap.startswith("<?xml") and sitemap.rstrip().endswith("</urlset>")
     assert sitemap.count("<url>") == sitemap.count("</url>")
-    for path in ("/", "/daily-quiz", "/ranking"):
+    for path in ("/", "/daily-quiz"):
         assert f"<loc>https://quiz.example.com{path}</loc>" in sitemap
+    assert "/ranking" not in sitemap  # v2.3：榜单仅首页，独立页不再收录
     for leaf in catalog.all_leaves():
         assert f"<loc>https://quiz.example.com{leaf['url']}</loc>" in sitemap, leaf["url"]
     assert "<lastmod>" in sitemap

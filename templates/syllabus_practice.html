@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='practice.css', v=asset_version) }}">
+{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="面包屑">
+    {% for c in crumbs %}
+        {% if not loop.last %}<a href="{{ c.url }}">{{ c.label }}</a><span class="breadcrumb-sep">/</span>
+        {% else %}<span class="breadcrumb-current">{{ c.label }}</span>{% endif %}
+    {% endfor %}
+</nav>
+
+<div class="syl-practice" id="syl-practice"
+     data-cert-path="{{ cert.path_slug }}"
+     data-cert-name="{{ cert.cert_name }}"
+     data-syllabus-id="{{ options.syllabus_id }}"
+     data-syllabus='{{ options|tojson }}'
+     data-mode="{{ mode }}"
+     data-preselect-domain="{{ preselect_domain }}"
+     data-preselect-node="{{ preselect_node }}"
+     data-logged-in="{{ '1' if logged_in else '0' }}">
+
+    <header class="syl-practice-head">
+        <div>
+            <span class="eyebrow">按大纲练习</span>
+            <h1>{{ cert.cert_name }} · 按大纲练习</h1>
+            <p class="muted">
+                {{ options.exam_code }} {{ options.version }} · {{ options.domains|length }} 个知识域 · 站内配额 {{ options.total_questions }} 题 ·
+                已挂载 {{ options.total }} 题（单选 {{ options.by_type.single }} · 多选 {{ options.by_type.multiple }}）
+            </p>
+        </div>
+        <div class="syl-practice-links">
+            <a class="btn btn-ghost btn-sm" href="{{ syllabus_url }}">查看考试大纲</a>
+            <a class="btn btn-ghost btn-sm" href="{{ cert_url }}">返回认证页</a>
+        </div>
+    </header>
+
+    {% if not options.has_questions %}
+    <div class="empty-box">
+        <h3>该大纲的题目正在补充中</h3>
+        <p class="muted">题库还没有挂载到知识点的题目，可以先按题库模式练习，或返回大纲页查看知识点清单。</p>
+        <a class="btn btn-sm" href="{{ cert_url }}">返回认证页</a>
+    </div>
+    {% else %}
+    <div class="syl-panel">
+        <section class="syl-step">
+            <div class="syl-step-head"><span class="syl-step-no">1</span><h2>选择范围</h2></div>
+            <div class="syl-scope-seg" role="tablist" id="syl-scope-seg">
+                <button type="button" data-mode="all" class="is-active">全部大纲 <em>{{ options.total }} 题可抽</em></button>
+                <button type="button" data-mode="domains">按知识域</button>
+                <button type="button" data-mode="nodes">按知识点</button>
+            </div>
+            <p class="syl-scope-hint" id="syl-scope-hint">按全部 {{ options.domains|length }} 个知识域的权重等比分配题量，同知识点题目优先抽未做过的。</p>
+            <div class="syl-scope-tools" id="syl-scope-tools" hidden>
+                <span>已选 <b id="syl-selected-count">0</b> / {{ options.domains|length }} 个知识域</span>
+                <button type="button" class="syl-link-btn" id="syl-select-all">全选</button>
+                <button type="button" class="syl-link-btn" id="syl-select-none">清空</button>
+            </div>
+
+            <div class="syl-domain-cards" id="syl-domain-cards" hidden>
+                {% for d in options.domains %}
+                <label class="syl-scope-card{% if d.question_count == 0 %} is-empty{% endif %}">
+                    <input type="checkbox" name="domain" value="{{ d.code }}" data-weight="{{ d.weight }}" data-questions="{{ d.question_count }}"{% if d.question_count == 0 %} disabled{% endif %}>
+                    <span class="syl-scope-card-head"><b>{{ d.code }} {{ d.name }}</b><em>{{ d.weight }}%</em></span>
+                    <span class="syl-scope-card-sub">{{ d.nodes|length }} 个知识点 · {{ d.question_count }} 题{% if d.question_count == 0 %}（待补题）{% endif %}</span>
+                    <span class="syl-scope-card-bar"><i style="width: {{ d.weight }}%"></i></span>
+                </label>
+                {% endfor %}
+            </div>
+
+            <div class="syl-node-groups" id="syl-node-groups" hidden>
+                {% for d in options.domains %}
+                <div class="syl-node-group">
+                    <div class="syl-node-group-head">
+                        <b>{{ d.code }} {{ d.name }}</b>
+                        <span>{{ d.weight }}% · {{ d.question_count }} 题</span>
+                    </div>
+                    <div class="syl-node-checks">
+                        {% for n in d.nodes %}
+                        <label class="syl-node-check{% if n.question_count == 0 %} is-empty{% endif %}">
+                            <input type="checkbox" name="node" value="{{ n.id }}" data-questions="{{ n.question_count }}" data-domains="{{ d.code }}" data-weight="{{ d.weight }}" data-single="{{ n.single_count }}" data-multiple="{{ n.multiple_count }}"{% if n.question_count == 0 %} disabled{% endif %}>
+                            <span><b>{{ n.code }}</b> {{ n.name }}</span>
+                            <em>{{ n.question_count }} 题</em>
+                        </label>
+                        {% endfor %}
+                    </div>
+                </div>
+                {% endfor %}
+            </div>
+        </section>
+
+        <section class="syl-step">
+            <div class="syl-step-head"><span class="syl-step-no">2</span><h2>题量与题型</h2></div>
+            <div class="syl-qty-row">
+                <span class="syl-field-label">题量</span>
+                <div class="syl-chip-group" id="syl-count-group">
+                    <button type="button" data-count="10">10 题</button>
+                    <button type="button" data-count="20" class="is-active">20 题</button>
+                    <button type="button" data-count="50">50 题</button>
+                    <button type="button" data-count="all" id="syl-count-all">全部 {{ [options.total, 100]|min }} 题</button>
+                </div>
+            </div>
+            <div class="syl-qty-row">
+                <span class="syl-field-label">题型</span>
+                <div class="syl-chip-group" id="syl-type-group">
+                    <button type="button" data-types="mixed" class="is-active">混合（按 {{ options.single_count }}:{{ options.multiple_count }}）</button>
+                    <button type="button" data-types="single">仅单选</button>
+                    <button type="button" data-types="multiple">仅多选</button>
+                </div>
+            </div>
+        </section>
+
+        <section class="syl-step syl-preview">
+            <div class="syl-step-head"><span class="syl-step-no">3</span><h2>抽题预览</h2></div>
+            <div class="syl-preview-card">
+                <p class="syl-preview-main" id="syl-preview-main">将抽取 20 题，覆盖知识点</p>
+                <ul class="syl-preview-list">
+                    <li>题按所选域权重等比分配，同一知识点题目优先抽未做过的；某个节点题不够时自动补到其他节点并如实记录缺口。</li>
+                    <li>计入模拟考积分（同一套题目当日只计一次）；交卷后逐题解析，错题自动进入错题本。</li>
+                </ul>
+            </div>
+        </section>
+    </div>
+
+    <div class="syl-notice" id="syl-notice" hidden role="alert"></div>
+
+    <div class="syl-start-bar">
+        <div class="syl-start-info" id="syl-start-info">已选 全部知识域 · 20 题 · 覆盖权重 100%</div>
+        <div class="syl-start-actions">
+            {% if not logged_in %}<span class="syl-login-hint">开始练习需要先登录</span>{% endif %}
+            <button type="button" class="btn btn-primary btn-lg" id="syl-start-btn">开始练习 →</button>
+        </div>
+    </div>
+    {% endif %}
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='syllabus_practice.js', v=asset_version) }}"></script>
+{% endblock %}

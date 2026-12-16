@@ -548,3 +548,231 @@ def parse_json_questions(text: str) -> ParseResult:
 def parse_auto(text: str, fmt: str = "markdown") -> ParseResult:
     """按格式选择解析器；未知格式回退 Markdown。"""
     return parse_json_questions(text) if fmt.lower() in ("json", "js") else parse_markdown(text)
+
+
+# ---------------------------------------------------------------------------
+# 面试题（开放问答）解析
+# ---------------------------------------------------------------------------
+
+@dataclass
+class InterviewQuestion:
+    """一道问答题（解析阶段，尚未落库）。"""
+
+    index: int
+    question: str
+    answer_md: str = ""
+    key_points: list[str] = field(default_factory=list)
+    follow_ups: list[str] = field(default_factory=list)
+    difficulty: str = "中等"
+    topics: str = ""  # 考点原文，写入 bank_questions.explanation 供列表展示
+
+
+@dataclass
+class InterviewParseResult:
+    """整份面试题 Markdown 的解析结果。"""
+
+    direction_slug: str = ""
+    direction_name: str = ""
+    questions: list[InterviewQuestion] = field(default_factory=list)
+    failed: list[dict] = field(default_factory=list)
+    error: str = ""  # 整份失败原因（缺方向标题 / 方向无法识别）
+
+
+_IDQ_HEAD_RE = re.compile(
+    r"^(?:Q\s*(\d+)\s*[.、:：\-]?\s*|(\d+)\s*[.、:：]\s*)?(.+?)\s*$"
+)
+_IDQ_MARK_RE = re.compile(r"^(?:\*{0,2}\s*)(参考答案|关键点|追问)\s*(?:\*{0,2})\s*[:：]?\s*$")
+_IDQ_META_RE = re.compile(r"^\s*[-*]\s*(考点|难度|频次)\s*[:：]\s*(.+?)\s*$")
+_IDQ_BULLET_RE = re.compile(r"^\s*[-*]\s+(.+?)\s*$")
+
+
+def _interview_difficulty(raw: str) -> str:
+    """把方向/题目标注的难度映射到题库统一的三档（简单 / 中等 / 困难）。"""
+    text = (raw or "").strip()
+    if any(word in text for word in ("入门", "基础", "简单", "初级")):
+        return "简单"
+    if any(word in text for word in ("困难", "高级", "专家", "高难")):
+        return "困难"
+    return "中等"
+
+
+def _interview_direction_map() -> dict[str, str]:
+    """方向名 / 方向 slug → direction_slug 的映射（来自 catalog 配置）。"""
+    try:
+        import catalog
+    except Exception:  # pragma: no cover - catalog 不可用时退化为按 slug 解析
+        return {}
+    mapping: dict[str, str] = {}
+    for vendor in catalog.quiz_vendors():
+        for direction in vendor["directions"]:
+            mapping[_normalize_key(direction["name"])] = direction["slug"]
+            mapping[_normalize_key(direction["slug"])] = direction["slug"]
+    return mapping
+
+
+def _normalize_key(value: str) -> str:
+    return re.sub(r"\s+", "", str(value or "")).lower()
+
+
+def parse_interview_markdown(
+    text: str,
+    direction_map: Optional[dict[str, str]] = None,
+) -> InterviewParseResult:
+    """解析面试题 Markdown（见需求文档第九节）。
+
+    结构约定::
+
+        ## Kubernetes 云原生
+        ### Q1 生产环境里一个 Pod 持续 CrashLoopBackOff，说说你的排查顺序
+        - 考点：排障 / Pod 生命周期
+        - 难度：进阶
+        - 频次：高频
+        **参考答案**
+        ...（可含 ``` 代码块）
+        **关键点**
+        - ...
+        **追问**
+        - ...
+
+    规则：
+    - 方向标题 ``##`` 必须有，按 catalog 的方向名或 slug 映射为 direction_slug；
+    - 题干 ``### Q1 文本`` 或 ``### 1. 文本``，也接受无编号 ``### 文本``；
+    - 缺少参考答案的题目进入 failed，不阻断同文件其他题目；
+    - 代码块内的 ``#``、``**关键点**`` 等字符原样保留在 answer_md 中。
+
+    Args:
+        text: UTF-8 Markdown 文本。
+        direction_map: 可选的自定义方向映射（测试用），键须为
+            ``_normalize_key(方向名或 slug)``。
+
+    Returns:
+        InterviewParseResult；整份不可用时 ``error`` 非空。
+    """
+    result = InterviewParseResult()
+    if not text or not text.strip():
+        result.error = "缺少方向标题"
+        return result
+
+    mapping = direction_map if direction_map is not None else _interview_direction_map()
+    lines = text.replace("\r\n", "\n").split("\n")
+
+    direction_name = ""
+    current: Optional[InterviewQuestion] = None
+    section = ""  # answer / points / follow
+    answer_lines: list[str] = []
+    in_code = False
+    seq = 0
+
+    def flush() -> None:
+        nonlocal current, section, answer_lines, in_code
+        if current is None:
+            return
+        current.answer_md = "\n".join(answer_lines).strip("\n").strip()
+        answer_lines = []
+        section = ""
+        in_code = False
+        if not current.question.strip():
+            result.failed.append({"question": "(无题干)", "reason": "题干为空"})
+        elif not current.answer_md:
+            result.failed.append({
+                "question": current.question[:40], "reason": "问答题必须有参考答案",
+            })
+        else:
+            result.questions.append(current)
+        current = None
+
+    for raw_line in lines:
+        line = raw_line.rstrip()
+        stripped = line.strip()
+
+        # 代码块：内部内容原样保留，不识别任何标题 / 标记
+        if in_code:
+            if current is not None and section == "answer":
+                answer_lines.append(line)
+            if stripped.startswith("```"):
+                in_code = False
+            continue
+
+        if not stripped:
+            if current is not None and section == "answer":
+                answer_lines.append("")
+            continue
+
+        # 方向标题：二级标题（不匹配 ###）
+        if re.match(r"^##(?!#)\s+", stripped):
+            flush()
+            direction_name = stripped.lstrip("#").strip()
+            continue
+
+        # 题目标题：### 开头
+        if stripped.startswith("### "):
+            flush()
+            head = stripped[4:].strip()
+            m = _IDQ_HEAD_RE.match(head)
+            seq += 1
+            current = InterviewQuestion(
+                index=seq,
+                question=(m.group(3).strip() if m else head),
+            )
+            continue
+
+        if current is None:
+            continue  # 方向标题与第一题之间的说明文字
+
+        # 小节标记：**参考答案** / **关键点** / **追问**
+        m_mark = _IDQ_MARK_RE.match(stripped.replace("：", ":").replace("*", ""))
+        if m_mark:
+            marker = m_mark.group(1)
+            if marker == "参考答案":
+                section = "answer"
+            elif marker == "关键点":
+                section = "points"
+            else:
+                section = "follow"
+            continue
+
+        # 题头元信息（考点 / 难度 / 频次）：只出现在参考答案之前
+        if section == "":
+            m_meta = _IDQ_META_RE.match(line)
+            if m_meta:
+                key, value = m_meta.group(1), m_meta.group(2).strip()
+                if key == "考点":
+                    current.topics = value
+                elif key == "难度":
+                    current.difficulty = _interview_difficulty(value)
+                continue
+
+        if section == "answer":
+            if stripped.startswith("```"):
+                answer_lines.append(line)
+                in_code = True
+                continue
+            answer_lines.append(line)
+            continue
+
+        if section in ("points", "follow"):
+            m_bullet = _IDQ_BULLET_RE.match(line)
+            if m_bullet:
+                target = current.key_points if section == "points" else current.follow_ups
+                target.append(m_bullet.group(1).strip())
+            continue
+
+    flush()
+
+    if not direction_name:
+        result.error = "缺少方向标题"
+        return result
+
+    normalized = _normalize_key(direction_name)
+    slug = mapping.get(normalized, "")
+    if not slug:
+        # 兜底：标题本身可能就是 slug（允许大小写差异）
+        slug = normalized if normalized.isascii() and normalized.isalnum() else ""
+    if not slug:
+        result.error = f"未知的方向标题：{direction_name}"
+        result.direction_name = direction_name
+        return result
+
+    result.direction_slug = slug
+    result.direction_name = direction_name
+    return result

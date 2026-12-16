@@ -280,6 +280,69 @@ CREATE TABLE IF NOT EXISTS cert_intros (
         FOREIGN KEY (`category_id`) REFERENCES `cert_categories` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='认证介绍（五段式）';
 
+-- ===========================================================================
+-- 认证考试大纲（v1.2）：大纲版本 / 知识域 / 末级知识点
+-- ===========================================================================
+CREATE TABLE IF NOT EXISTS cert_syllabi (
+    `id`               INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `category_id`      INT UNSIGNED NOT NULL COMMENT 'cert_categories.id',
+    `exam_code`        VARCHAR(48)  NOT NULL DEFAULT '',
+    `version`          VARCHAR(24)  NOT NULL COMMENT 'V2.0 / SAA-C03',
+    `effective_from`   DATE NULL,
+    `effective_to`     DATE NULL COMMENT 'NULL = 现行',
+    `duration_minutes` SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    `total_questions`  SMALLINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '站内配额题量',
+    `single_count`     SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    `multiple_count`   SMALLINT UNSIGNED NOT NULL DEFAULT 0,
+    `total_score`      DECIMAL(6,2) NOT NULL DEFAULT 0 COMMENT '恒等于 total_questions',
+    `pass_score`       DECIMAL(6,2) NOT NULL DEFAULT 0,
+    `source_level`     ENUM('A','B','C') NOT NULL DEFAULT 'B',
+    `source_url`       VARCHAR(500) NOT NULL DEFAULT '',
+    `checked_at`       DATE NULL,
+    `checked_by`       VARCHAR(64) NOT NULL DEFAULT '',
+    `status`           ENUM('draft','published','retired') NOT NULL DEFAULT 'draft',
+    `notes`            VARCHAR(500) NOT NULL DEFAULT '',
+    `created_by`       VARCHAR(64) NOT NULL DEFAULT '',
+    `created_at`       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `updated_at`       DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_syllabus_cat_ver` (`category_id`, `version`),
+    KEY `idx_syllabus_status` (`status`, `category_id`),
+    CONSTRAINT `fk_syllabus_category` FOREIGN KEY (`category_id`)
+        REFERENCES `cert_categories` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `chk_syllabus_score` CHECK (`total_score` = `total_questions`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='认证考试大纲（版本化）';
+
+CREATE TABLE IF NOT EXISTS syllabus_domains (
+    `id`          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `syllabus_id` INT UNSIGNED NOT NULL,
+    `code`        VARCHAR(12)  NOT NULL COMMENT 'D1 … D12',
+    `name`        VARCHAR(160) NOT NULL,
+    `weight`      DECIMAL(5,2) NOT NULL DEFAULT 0 COMMENT '百分比，合计 100',
+    `sort_order`  SMALLINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_domain_code` (`syllabus_id`, `code`),
+    KEY `idx_domain_syllabus` (`syllabus_id`),
+    CONSTRAINT `fk_domain_syllabus` FOREIGN KEY (`syllabus_id`)
+        REFERENCES `cert_syllabi` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='大纲知识域';
+
+CREATE TABLE IF NOT EXISTS syllabus_nodes (
+    `id`          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `syllabus_id` INT UNSIGNED NOT NULL,
+    `domain_id`   INT UNSIGNED NOT NULL,
+    `code`        VARCHAR(16)  NOT NULL COMMENT 'D3-01',
+    `name`        VARCHAR(200) NOT NULL,
+    `points`      TEXT NULL COMMENT '要点，一行一条',
+    `quota`       SMALLINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '题量配额',
+    `sort_order`  SMALLINT NOT NULL DEFAULT 0,
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_node_code` (`syllabus_id`, `code`),
+    KEY `idx_node_domain` (`domain_id`),
+    CONSTRAINT `fk_node_domain` FOREIGN KEY (`domain_id`)
+        REFERENCES `syllabus_domains` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='大纲末级知识点';
+
 CREATE TABLE IF NOT EXISTS quiz_records (
     `id`           INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `user_id`      INT UNSIGNED NOT NULL,
@@ -371,6 +434,8 @@ CREATE TABLE IF NOT EXISTS question_banks (
     `cert_path`          VARCHAR(128) NOT NULL DEFAULT '',
     `cert_name`          VARCHAR(128) NOT NULL DEFAULT '',
     `category_id`        INT UNSIGNED NULL,
+    `syllabus_id`        INT UNSIGNED NULL COMMENT '归属大纲，一纲多库',
+    `bank_mode`          VARCHAR(16)  NOT NULL DEFAULT 'exam' COMMENT 'exam=模拟考 / interview=面试刷题',
     `level_tag`          VARCHAR(16)  NOT NULL DEFAULT '基础',
     `difficulty`         VARCHAR(16)  NOT NULL DEFAULT '中等',
     `description`        VARCHAR(512) NOT NULL DEFAULT '',
@@ -394,12 +459,16 @@ CREATE TABLE IF NOT EXISTS question_banks (
     KEY `idx_qb_status` (`status`, `sort_order`),
     KEY `idx_qb_cert` (`cert_path`, `status`),
     KEY `idx_qb_vendor` (`vendor_slug`, `status`),
-    CONSTRAINT `fk_qb_category` FOREIGN KEY (`category_id`) REFERENCES `cert_categories` (`id`) ON DELETE SET NULL
+    KEY `idx_qb_mode` (`bank_mode`, `status`),
+    KEY `idx_qb_syllabus` (`syllabus_id`),
+    CONSTRAINT `fk_qb_category` FOREIGN KEY (`category_id`) REFERENCES `cert_categories` (`id`) ON DELETE SET NULL,
+    CONSTRAINT `fk_qb_syllabus` FOREIGN KEY (`syllabus_id`) REFERENCES `cert_syllabi` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='自由练习题库';
 
 CREATE TABLE IF NOT EXISTS bank_questions (
     `id`          INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `bank_id`     INT UNSIGNED NOT NULL,
+    `syllabus_node_id` INT UNSIGNED NULL COMMENT '挂载的末级知识点',
     `type`        VARCHAR(16)  NOT NULL DEFAULT 'single',
     `question`    TEXT         NOT NULL,
     `options`     TEXT         NOT NULL,
@@ -408,20 +477,27 @@ CREATE TABLE IF NOT EXISTS bank_questions (
     `difficulty`  VARCHAR(16)  NOT NULL DEFAULT '中等',
     `sort_order`  INT          NOT NULL DEFAULT 0,
     `status`      VARCHAR(16)  NOT NULL DEFAULT 'active',
+    `answer_md`   TEXT         NULL COMMENT '问答题参考答案 Markdown',
+    `key_points`  TEXT         NULL COMMENT '问答题关键点 JSON 数组',
+    `follow_ups`  TEXT         NULL COMMENT '问答题面试官追问 JSON 数组',
     `created_at`  VARCHAR(19)  NOT NULL,
     `updated_at`  VARCHAR(19)  NOT NULL DEFAULT '',
     PRIMARY KEY (`id`),
     KEY `idx_bq_bank` (`bank_id`, `sort_order`),
     KEY `idx_bq_type` (`bank_id`, `type`),
-    CONSTRAINT `fk_bq_bank` FOREIGN KEY (`bank_id`) REFERENCES `question_banks` (`id`) ON DELETE CASCADE
+    KEY `idx_bq_node` (`syllabus_node_id`),
+    CONSTRAINT `fk_bq_bank` FOREIGN KEY (`bank_id`) REFERENCES `question_banks` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_bq_node` FOREIGN KEY (`syllabus_node_id`) REFERENCES `syllabus_nodes` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='题库题目';
 
 CREATE TABLE IF NOT EXISTS bank_practice_sessions (
     `id`            INT UNSIGNED NOT NULL AUTO_INCREMENT,
     `token`         VARCHAR(64)  NOT NULL,
     `bank_id`       INT UNSIGNED NOT NULL,
+    `syllabus_id`   INT UNSIGNED NULL COMMENT '按大纲组卷的场次归属',
     `user_id`       INT UNSIGNED NOT NULL,
     `question_ids`  TEXT         NOT NULL,
+    `scope_json`    TEXT         NULL COMMENT '按大纲组卷的范围快照',
     `answers`       TEXT         NOT NULL,
     `total`         INT          NOT NULL DEFAULT 0,
     `answered`      INT          NOT NULL DEFAULT 0,
@@ -441,6 +517,7 @@ CREATE TABLE IF NOT EXISTS bank_practice_sessions (
     KEY `idx_bps_user_bank` (`user_id`, `bank_id`, `status`),
     KEY `idx_bps_deadline` (`status`, `deadline_at`),
     KEY `idx_bps_bank` (`bank_id`, `status`),
+    KEY `idx_bps_syllabus` (`syllabus_id`),
     CONSTRAINT `fk_bps_bank` FOREIGN KEY (`bank_id`) REFERENCES `question_banks` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_bps_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='练习场次';
@@ -500,4 +577,47 @@ CREATE TABLE IF NOT EXISTS bank_exam_awards (
     CONSTRAINT `fk_bea_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
     CONSTRAINT `fk_bea_bank` FOREIGN KEY (`bank_id`) REFERENCES `question_banks` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='模拟考积分流水';
+
+-- 面试题自评与复习计划：一个用户 × 一道题只保留一行（唯一键），
+-- rating 取最新一次自评（1 没答上来 / 2 答得模糊 / 3 答得清楚），
+-- next_review_at 按间隔（+1 / +3 / +30 天）计算，用于「到期复习」组卷。
+CREATE TABLE IF NOT EXISTS interview_ratings (
+    `id`             INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `user_id`        INT UNSIGNED NOT NULL,
+    `question_id`    INT UNSIGNED NOT NULL,
+    `bank_id`        INT UNSIGNED NOT NULL,
+    `rating`         TINYINT      NOT NULL DEFAULT 0,
+    `rating_count`   INT          NOT NULL DEFAULT 1,
+    `last_rated_at`  VARCHAR(19)  NOT NULL,
+    `next_review_at` VARCHAR(19)  NOT NULL DEFAULT '',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_ir_user_question` (`user_id`, `question_id`),
+    KEY `idx_ir_due` (`user_id`, `next_review_at`),
+    KEY `idx_ir_bank` (`user_id`, `bank_id`, `rating`),
+    CONSTRAINT `fk_ir_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_ir_question` FOREIGN KEY (`question_id`) REFERENCES `bank_questions` (`id`) ON DELETE CASCADE,
+    CONSTRAINT `fk_ir_bank` FOREIGN KEY (`bank_id`) REFERENCES `question_banks` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='面试题自评与复习计划';
+
+-- 首页顶部广告 Banner：管理员后台自助投放，名言作为无广告时的兜底内容。
+-- valid_from / valid_to 用 YYYY-MM-DD HH:MM:SS 字符串，空串表示立即生效 / 长期有效。
+CREATE TABLE IF NOT EXISTS home_banners (
+    `id`          INT UNSIGNED NOT NULL AUTO_INCREMENT,
+    `slot_id`     VARCHAR(64)  NOT NULL DEFAULT 'home_top_slot',
+    `name`        VARCHAR(100) NOT NULL,
+    `image_url`   VARCHAR(512) NOT NULL,
+    `title`       VARCHAR(200) NOT NULL DEFAULT '',
+    `subtitle`    VARCHAR(200) NOT NULL DEFAULT '',
+    `cta_text`    VARCHAR(50)  NOT NULL DEFAULT '',
+    `link_url`    VARCHAR(512) NOT NULL DEFAULT '',
+    `priority`    INT          NOT NULL DEFAULT 0,
+    `status`      VARCHAR(16)  NOT NULL DEFAULT 'disabled',
+    `valid_from`  VARCHAR(19)  NOT NULL DEFAULT '',
+    `valid_to`    VARCHAR(19)  NOT NULL DEFAULT '',
+    `created_by`  INT UNSIGNED NOT NULL DEFAULT 0,
+    `created_at`  VARCHAR(19)  NOT NULL,
+    `updated_at`  VARCHAR(19)  NOT NULL,
+    PRIMARY KEY (`id`),
+    KEY `idx_hb_slot_status` (`slot_id`, `status`, `priority`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci COMMENT='首页顶部广告 Banner';
 

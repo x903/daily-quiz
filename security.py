@@ -16,7 +16,8 @@ from __future__ import annotations
 import hashlib
 import os
 from functools import wraps
-from typing import Optional
+from typing import Callable, Optional, Union
+from urllib.parse import quote, urlsplit
 
 from flask import flash, g, jsonify, redirect, request, session, url_for
 
@@ -194,3 +195,56 @@ def api_user_required(view):
             return jsonify(ok=False, error="未登录或用户会话已失效", code="USER_AUTH_REQUIRED"), 401
         return view(*args, **kwargs)
     return wrapper
+
+
+def api_login_required(
+    message: str = "登录后继续操作",
+    fallback_path: Union[str, Callable[..., str], None] = None,
+):
+    """带登录引导的 401 JSON 装饰器（面试题答案 / 自评 / 进度等接口）。
+
+    与 ``api_user_required`` 的区别是响应体带 ``reason`` / ``code`` =
+    ``LOGIN_REQUIRED`` 与 ``login_url``：前端可以直接跳转登录，并在登录后
+    回到原页面（``next`` 复用 ``auth_api._redirect_target`` 的站内路径校验）。
+
+    Args:
+        message: 401 错误文案。
+        fallback_path: 无 Referer 时的回跳路径；可为字符串或接收视图参数的函数。
+    """
+
+    def decorator(view):
+        @wraps(view)
+        def wrapper(*args, **kwargs):
+            if not resolve_current_user():
+                next_path = ""
+                if callable(fallback_path):
+                    try:
+                        next_path = str(fallback_path(*args, **kwargs) or "")
+                    except Exception:  # noqa: BLE001 - 回跳构造失败不应影响 401
+                        next_path = ""
+                elif fallback_path:
+                    next_path = str(fallback_path)
+                # 浏览器从站内面试页发起请求时，优先回到来源页（保留 ?q= 上下文）
+                referer = (request.headers.get("Referer") or "").strip()
+                if referer:
+                    parts = urlsplit(referer)
+                    if parts.netloc == request.host:
+                        candidate = parts.path + (("?" + parts.query) if parts.query else "")
+                        if candidate.startswith("/interview/") or candidate == "/interview":
+                            next_path = candidate
+                from auth_api import _redirect_target
+
+                target = _redirect_target(next_path or "/interview")
+                login_url = "/login?next=" + quote(target, safe="")
+                return jsonify(
+                    ok=False,
+                    error=message,
+                    reason="LOGIN_REQUIRED",
+                    code="LOGIN_REQUIRED",
+                    login_url=login_url,
+                ), 401
+            return view(*args, **kwargs)
+
+        return wrapper
+
+    return decorator

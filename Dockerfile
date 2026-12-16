@@ -24,7 +24,7 @@ COPY . .
 
 # 非 root 运行：只需 /app 可写（SQLite 回退模式会写 data/，MySQL 模式不写文件）
 RUN useradd --create-home --uid 10001 appuser \
-    && mkdir -p /app/data \
+    && mkdir -p /app/data /app/static/uploads/banners \
     && chown -R appuser:appuser /app
 USER appuser
 

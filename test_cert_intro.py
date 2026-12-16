@@ -3,7 +3,7 @@
 全程使用独立临时 SQLite 库，不触碰正在运行的 data/quiz.db。
 
 覆盖：
-1. 目录播种：34 个认证分类 + 34 条五段式介绍，幂等重启不覆盖管理员编辑；
+1. 目录播种：40 个认证 + 6 个面试方向共 46 个分类 + 46 条五段式介绍，幂等重启不覆盖管理员编辑；
 2. 管理端「认证介绍管理」：列表 / 搜索 / 保存 / 校验 / 未知分类 404；
 3. 题库导入必须绑定三级认证分类，题目只出现在对应认证页；
 4. 管理端题目 CRUD：新增 / 编辑 / 删除，题量同步变化；
@@ -71,7 +71,7 @@ try:
 
     # ---------------------------------------------------------------- 1) 目录与预置介绍
     cats = bank.list_categories()
-    assert len(cats) == 34, f"应播种 34 个认证分类，实际 {len(cats)}"
+    assert len(cats) == 46, f"应播种 40 个认证 + 6 个面试方向共 46 个分类，实际 {len(cats)}"
     assert all(c["has_intro"] == 1 for c in cats), "每个认证分类都应有预置介绍"
     assert all(c["status"] == "active" for c in cats)
 
@@ -84,8 +84,8 @@ try:
     assert "BGP" in intro["positioning"] and "MPLS VPN" in intro["exam_topics"]
     # 幂等：再跑一次初始化，分类与介绍数量不变
     models.init_db()
-    assert len(bank.list_categories()) == 34 and len(bank.list_intros()) == 34
-    print("1) 34 个认证分类与五段式预置介绍落库，重复初始化幂等 ✅")
+    assert len(bank.list_categories()) == 46 and len(bank.list_intros()) == 46
+    print("1) 46 个分类（40 认证 + 6 面试方向）与五段式预置介绍落库，重复初始化幂等 ✅")
 
     admin = admin_client()
     user = user_client()
@@ -94,14 +94,14 @@ try:
     r = admin.get("/api/admin/cert-categories")
     assert r.status_code == 200
     data = r.get_json()["data"]
-    assert data["total"] == 34 and data["stats"]["categories"] == 34
+    assert data["total"] == 46 and data["stats"]["categories"] == 46
     assert data["stats"]["questions"] == 0
 
     items = admin.get("/api/admin/intros?q=HCIP").get_json()["data"]["items"]
     assert len(items) == 4, f"「HCIP」应匹配 4 个认证，实际 {len(items)}"
     assert all("HCIP" in it["cert_name"] for it in items)
     assert admin.get("/api/admin/intros?q=不存在的认证").get_json()["data"]["items"] == []
-    assert len(admin.get("/api/admin/intros").get_json()["data"]["items"]) == 34
+    assert len(admin.get("/api/admin/intros").get_json()["data"]["items"]) == 46
 
     bad = admin.post(f"/api/admin/intros/{cat['id']}", json={"positioning": MARKER})
     assert bad.status_code == 400 and "不能为空" in bad.get_json()["error"], "缺字段应被拒绝"
@@ -195,7 +195,7 @@ try:
     r = user.post("/api/quiz/start", json={"category": TARGET})
     assert r.status_code == 200, r.get_json()
     start = r.get_json()["data"]
-    assert start["total"] == 10 and start["points_per_question"] == 10
+    assert start["total"] == 10 and start["points_per_question"] == 1
     # 后台导入会同步生成模拟题库，每日答题直接复用该题池
     assert start["source"] == "bank", start
     assert start["pool"] == "category" and start["pool_label"] == "本认证模拟题库"
@@ -223,7 +223,7 @@ try:
     })
     assert r.status_code == 200, r.get_json()
     result = r.get_json()["data"]
-    assert result["score"] == 100 and result["correct"] == 10 and result["accuracy"] == 1.0
+    assert result["score"] == 10 and result["correct"] == 10 and result["accuracy"] == 1.0
     assert result["duration"] == 95 and result["total"] == 10
     assert len(result["review"]) == 10 and all(x["is_correct"] for x in result["review"])
     assert all(x["explanation"] for x in result["review"]), "错题复盘应带解析"
@@ -236,14 +236,14 @@ try:
     assert second["score"] == 0 and second["correct"] == 0
     assert all(not x["is_correct"] and x["your_answer"] for x in second["review"])
     assert second["review"][0]["correct_answer"] == truth[ids[0]]["answer_list"]
-    print("6) 随机 10 题 / 答案不下发 / 服务端判分：全对 100 分、全错 0 分、逐题解析 ✅")
+    print("6) 随机 10 题 / 答案不下发 / 服务端判分：全对 10 分、全错 0 分、逐题解析 ✅")
 
     # ---------------------------------------------------------------- 7) 落库与榜单
     user_row = models.get_user_by_username("user")
     records = bank.list_user_records(user_row["id"])
-    assert len(records) == 2 and records[0]["score"] == 0 and records[1]["score"] == 100
+    assert len(records) == 2 and records[0]["score"] == 0 and records[1]["score"] == 10
     stats = bank.user_stats(user_row["id"])
-    assert stats["times"] == 2 and stats["points"] == 100 and stats["best"] == 100
+    assert stats["times"] == 2 and stats["points"] == 10 and stats["best"] == 10
     assert stats["correct"] == 10 and stats["total"] == 20
     honors = bank.my_honors(user_row["id"])
     assert len(honors["records"]) == 2
@@ -254,19 +254,20 @@ try:
         rows = bank.top_ranking(period)
         me = next((x for x in rows if x["user_id"] == user_row["id"]), None)
         assert me, f"{period} 榜缺少当前用户"
-        assert me["points"] == 100 and me["quiz_count"] == 2 and me["best_score"] == 100
+        assert me["points"] == 10 and me["quiz_count"] == 2 and me["best_score"] == 10
         assert me["display_name"] == "user"
     assert bank.user_rank("day", user_row["id"])["rank"] == 1
     print("7) 交卷写入 quiz_records + user_honors，日 / 周 / 月榜同步累加 ✅")
 
     # ---------------------------------------------------------------- 8) 页面展示
-    ranking_html = user.get("/ranking").get_data(as_text=True)
-    assert "user" in ranking_html and "100" in ranking_html
-    for period, label in (("day", "日榜"), ("week", "周榜"), ("month", "月榜")):
-        body = user.get(f"/ranking?period={period}").get_data(as_text=True)
+    # v2.3：榜单只在首页展示
+    ranking_html = user.get("/").get_data(as_text=True)
+    assert "user" in ranking_html and "10" in ranking_html
+    for period, label in (("day", "日榜"), ("week", "周榜"), ("total", "总榜")):
+        body = user.get(f"/?period={period}").get_data(as_text=True)
         assert label in body and "user" in body, period
     profile_html = user.get("/profile").get_data(as_text=True)
-    assert "满分王者" in profile_html and "100" in profile_html
+    assert "满分王者" in profile_html and "10" in profile_html
     assert "HCIP" in profile_html, "个人中心应展示认证名称"
     print("8) 排行榜（日 / 周 / 月）与个人中心正确展示成绩与徽章 ✅")
 

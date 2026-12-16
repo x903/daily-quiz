@@ -105,8 +105,9 @@
             </div>
             <div class="meta-chips">
                 {% if category.exam_code %}<span class="chip">考试代码 <b>{{ category.exam_code }}</b></span>{% endif %}
+                {% if syllabus %}<span class="chip chip-syllabus">官方大纲 · <b>{{ syllabus.domains|length }}</b> 个知识域</span>{% endif %}
                 <span class="chip">难度 <b>{{ difficulty }}</b></span>
-                <span class="chip">每题 <b>10</b> 分 · 满分 <b>100</b></span>
+                <span class="chip">每日答题：每题 <b>1</b> 分 · 满分 <b>10</b></span>
                 {% if summary.mine %}<span class="chip chip-ok">我的最佳 <b>{{ summary.mine.best }}</b> 分 / {{ summary.mine.times }} 次</span>{% endif %}
             </div>
             <div class="hero-actions">
@@ -115,7 +116,23 @@
                 <a class="btn btn-ghost btn-lg" href="#bank-list">查看模拟题库</a>
                 {% endif %}
             </div>
+            {% if vendor_notice %}
+            <p class="hero-hint">选择题仅用于知识点自测，实操能力请务必动手练习。</p>
+            {% endif %}
         </section>
+
+        {% if vendor_notice %}
+        <div class="cert-notice cert-notice-warn" role="note">
+            <strong>实操提示</strong>
+            <span>{{ vendor_notice }}</span>
+        </div>
+        {% endif %}
+        {% if prereq_notice %}
+        <div class="cert-notice cert-notice-prereq" role="note">
+            <strong>报考条件</strong>
+            <span>{{ prereq_notice }}</span>
+        </div>
+        {% endif %}
 
         <section class="intro-card">
             <header class="intro-head">
@@ -154,6 +171,92 @@
                 </div>
             </div>
         </section>
+
+        {% if syllabus %}
+        {% set syl_stats = syllabus.stats %}
+        <section class="cert-section syllabus-module" id="syllabus">
+            <div class="section-head">
+                <div>
+                    <h2>考试大纲{% if syllabus.exam_code %} <span class="syl-head-code">{{ syllabus.exam_code }} · {{ syllabus.version }}</span>{% endif %}</h2>
+                    <p class="muted">按官方考纲整理知识域与权重，题库按知识点挂载，覆盖度实时更新</p>
+                </div>
+                <a class="link-arrow" href="/cert/{{ category.path_slug }}/syllabus">查看完整大纲 →</a>
+            </div>
+            <div class="syl-module-card">
+                <div class="syl-module-head">
+                    <div class="syl-head-main">
+                        <span class="syl-source-badge syl-src-{{ syllabus.source_level }}">
+                            {{ syllabus.source_level_label }}
+                        </span>
+                        <span class="muted">核对日期 {{ syllabus.checked_at or '—' }}</span>
+                        {% if syllabus.checked_by %}<span class="muted">· 核对人 {{ syllabus.checked_by }}</span>{% endif %}
+                        {% if syllabus.notes %}<p class="syl-head-note">{{ syllabus.notes }}</p>{% endif %}
+                    </div>
+                    <div class="syl-head-facts">
+                        <div><span>考试代码</span><b>{{ syllabus.exam_code or '—' }}</b></div>
+                        <div><span>题型</span><b>{{ syllabus.single_count }} 单选 / {{ syllabus.multiple_count }} 多选</b></div>
+                        <div><span>考试时长</span><b>{{ syllabus.duration_minutes }} 分钟</b></div>
+                        <div><span>满分与及格</span><b>{{ syllabus.total_questions }} / {{ syllabus.pass_score|round|int }}</b></div>
+                    </div>
+                </div>
+
+                <div class="syl-weight-block">
+                    <div class="syl-weight-title">
+                        <span>权重分布</span>
+                        <span class="muted">{{ syllabus.domains|length }} 个知识域 · 合计 {{ syllabus.domains|sum(attribute='weight')|round(1) }}%</span>
+                    </div>
+                    <div class="syl-weight-bar" role="img" aria-label="知识域权重分布">
+                        {% for d in syllabus.domains %}
+                        <i class="syl-weight-seg syl-c{{ loop.index0 % 6 }}" style="width: {{ d.weight }}%" title="{{ d.code }} {{ d.name }} {{ d.weight }}%"></i>
+                        {% endfor %}
+                    </div>
+                    <div class="syl-weight-legend">
+                        {% for d in syllabus.domains %}
+                        <span title="{{ d.name }} 权重 {{ d.weight }}%"><i class="syl-legend-dot syl-c{{ loop.index0 % 6 }}"></i>{{ d.code }} {{ d.weight }}%</span>
+                        {% endfor %}
+                    </div>
+                </div>
+
+                <div class="syl-domain-list" id="syl-domain-list">
+                    {% for d in syllabus.domains %}
+                    <div class="syl-domain-row{% if loop.index > 4 %} is-extra{% endif %}"{% if loop.index > 4 %} hidden{% endif %}>
+                        <span class="syl-domain-code syl-c{{ loop.index0 % 6 }}">{{ d.code }}</span>
+                        <div class="syl-domain-main">
+                            <div class="syl-domain-title">
+                                <h4>{{ d.name }}</h4>
+                                <span class="syl-domain-weight">{{ d.weight }}%</span>
+                            </div>
+                            <p class="syl-domain-sub">{{ d.node_count }} 个知识点 · 配额 {{ d.quota }} 题 · 已覆盖 {{ d.node_covered }}/{{ d.node_count }} 个知识点</p>
+                            <div class="syl-domain-progress">
+                                <div class="syl-progress"><i style="width: {{ d.coverage_pct }}%"></i></div>
+                                <span>{{ d.coverage_pct }}%</span>
+                            </div>
+                        </div>
+                        <div class="syl-domain-side">
+                            <span class="syl-domain-cover">已覆盖 <b>{{ d.question_count }}</b> / 配额 {{ d.quota }}</span>
+                            <a class="btn btn-sm btn-ghost" href="/cert/{{ category.path_slug }}/practice?scope=syllabus&amp;domain={{ d.code }}">练题</a>
+                        </div>
+                    </div>
+                    {% endfor %}
+                </div>
+                {% if syllabus.domains|length > 4 %}
+                <button type="button" class="syl-show-more" id="syl-show-more" data-total="{{ syllabus.domains|length }}">
+                    展开其余 {{ syllabus.domains|length - 4 }} 个知识域（共 {{ syllabus.domains|length }} 域 · {{ syl_stats.node_total }} 个知识点 · {{ syllabus.total_questions }} 题）
+                </button>
+                {% endif %}
+                <div class="syl-module-foot">
+                    <div class="syl-module-summary">
+                        <span>大纲覆盖 <b>{{ syl_stats.node_covered }} / {{ syl_stats.node_total }}</b> 个知识点</span>
+                        <span>配额达成 <b>{{ syl_stats.question_bound }} / {{ syl_stats.quota_total }}</b> 题</span>
+                    </div>
+                    <div class="syl-module-actions">
+                        <a class="btn btn-ghost" href="/cert/{{ category.path_slug }}/syllabus">查看完整大纲</a>
+                        <a class="btn btn-primary" href="/cert/{{ category.path_slug }}/practice?scope=syllabus">按大纲刷题</a>
+                    </div>
+                </div>
+            </div>
+        </section>
+        {% endif %}
 
         <section class="cert-section" id="bank-list">
             <div class="section-head">
@@ -252,14 +355,10 @@
         {% endif %}
     {% endif %}
     </div>
-
-    <aside class="cert-side">
-        {% include "_ranking_card.html" with context %}
-        <div class="side-card side-cta">
-            <h3>每日 10 题，坚持就有提升</h3>
-            <p class="muted">随机抽题、即时判分、逐题解析，答题记录自动进入日 / 周 / 月榜。</p>
-            <a class="btn btn-sm" href="{{ url_for('site.daily_quiz_page') }}">去答题</a>
-        </div>
-    </aside>
 </div>
+{% endblock %}
+{% block scripts %}
+{% if syllabus %}
+<script src="{{ url_for('static', filename='syllabus.js', v=asset_version) }}"></script>
+{% endif %}
 {% endblock %}

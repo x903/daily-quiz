@@ -14,7 +14,8 @@ import bank
 import practice_bank
 
 PASS_TOTAL = 10
-POINTS_PER_QUESTION = 10
+# 统一计分：答对 1 题得 1 分，答错（含多选少选/错选/未作答）得 0 分，满分 = 题量。
+POINTS_PER_QUESTION = 1
 
 
 def _prefer_bank_pool(category_id: int) -> bool:

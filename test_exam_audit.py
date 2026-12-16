@@ -6,8 +6,8 @@
 1. FIX-16 抽题覆盖：题库题量 > 每卷题量时，连续开考应覆盖大部分题目，
    而不是永远只考前 N 题；
 2. FIX-20 交卷不泄题：交白卷时所有题目 `correct_answer` / `explanation_html`
-   为空；已作答的题正常给答案解析；完成率不足不计分；
-3. FIX-17 模拟考积分：完成率达标后按成绩折算积分，写入排行榜与个人统计；
+   为空；已作答的题正常给答案解析；
+3. 统一计分：模拟考答对 1 题得 1 分、答错 0 分，写入排行榜与个人统计；
    同题库同日重复练习不叠加；并发重复结算（stale session）不重复加分；
 4. FIX-18 超时回收：全局 sweep 能把超时场次结算为 submitted，且幂等。
 """
@@ -53,8 +53,8 @@ def make_bank(slug: str, count: int, *, declared: int = 0, duration: int = 60) -
         "total_questions": count,
         "single_count": count,
         "multiple_count": 0,
-        "total_score": 100,
-        "pass_score": 60,
+        "total_score": count,
+        "pass_score": int(round(count * 0.6)),
         "duration_minutes": duration,
     })
     for index in range(count):
@@ -128,7 +128,8 @@ def check_blank_submit_hides_answers() -> None:
     result = submit(client, session["token"])
 
     assert result["unanswered_count"] == 10
-    assert result["points_awarded"] == 0, "完成率为 0 不应产生积分"
+    assert result["score"] == 0.0
+    assert result["points_awarded"] == 0, "全错 / 未作答得 0 分"
     for item in result["items"]:
         assert item["revealed"] is False
         assert item["correct_answer"] == [], "未作答的题不得下发正确答案"
@@ -145,7 +146,10 @@ def check_blank_submit_hides_answers() -> None:
     assert len(revealed) == 1 and len(hidden) == 9
     assert revealed[0]["correct_answer"] == ["A"]
     assert revealed[0]["explanation_html"], "已作答的题应保留解析"
-    print("2) 交白卷 0 条答案/解析，只答 1 题仅该题可见答案  ✅")
+    # 只答对 1 题也按每题 1 分计 1 分（不再有 60% 完成率门槛）
+    assert result["correct"] == 1 and result["score"] == 1.0
+    assert result["points_awarded"] == 1, result["points_awarded"]
+    print("2) 交白卷 0 条答案/解析，只答 1 题仅该题可见答案且得 1 分  ✅")
 
 
 def rankings_row(uid: int) -> dict:
@@ -163,21 +167,22 @@ def rankings_row(uid: int) -> dict:
 
 
 def check_exam_points_and_idempotency() -> None:
-    """FIX-17：模拟考计分入榜，同题库同日不叠加，重复结算不重复加分。"""
+    """模拟考按每题 1 分入榜，同题库同日不叠加，重复结算不重复加分。"""
     target = make_bank("audit-points", 10)
     client = user_client()
     uid = user_id()
+    base = rankings_row(uid)["points"]
 
     session = start(client, target["slug"])
-    for question in session["questions"][:8]:  # 80% 完成率
+    for question in session["questions"][:8]:  # 答对 8 题
         answer(client, session["token"], question["id"])
     result = submit(client, session["token"])
-    assert result["correct"] == 8 and result["score"] == 80.0
-    assert result["points_awarded"] == 160, result["points_awarded"]
+    assert result["correct"] == 8 and result["score"] == 8.0
+    assert result["points_awarded"] == 8, result["points_awarded"]
 
     row = rankings_row(uid)
-    assert row["points"] == 160 and row["best_score"] == 80, row
-    assert bank.user_stats(uid)["points"] >= 160
+    assert row["points"] == base + 8 and row["best_score"] == 8, row
+    assert bank.user_stats(uid)["points"] >= 8
     assert bank.user_stats(uid)["exam_times"] >= 1
 
     # 重复结算（模拟双击交卷 / 超时回收撞车）：拿一份「还没交卷」的旧快照再结算
@@ -190,25 +195,29 @@ def check_exam_points_and_idempotency() -> None:
         conn.close()
     stale["status"] = "ongoing"
     practice_bank.finalize(stale)
-    assert rankings_row(uid)["points"] == 160, "重复结算不得重复加分"
+    assert rankings_row(uid)["points"] == base + 8, "重复结算不得重复加分"
 
     # 同一天再认真做一遍（全对）：分数更高，但当天积分不再叠加
     again = start(client, target["slug"])
     for question in again["questions"]:
         answer(client, again["token"], question["id"])
     result2 = submit(client, again["token"])
-    assert result2["score"] == 100.0
+    assert result2["score"] == 10.0
     assert result2["points_awarded"] == 0, "同一题库同日第二场不应再加分"
-    assert rankings_row(uid)["points"] == 160
+    assert rankings_row(uid)["points"] == base + 8
 
-    # 完成率不足 60%：不计分
+    # 只答对 5 题、答错 2 题、余下未答：答对 1 题得 1 分，答错 0 分，仍计 5 分
     half = make_bank("audit-half", 10)
     session = start(client, half["slug"])
     for question in session["questions"][:5]:
         answer(client, session["token"], question["id"])
+    for question in session["questions"][5:7]:
+        answer(client, session["token"], question["id"], ("B",))
     result3 = submit(client, session["token"])
-    assert result3["score"] == 50.0 and result3["points_awarded"] == 0
-    print("3) 模拟考 80 分入账 160 积分；同日重复/重复结算/完成率不足均不加分  ✅")
+    assert result3["correct"] == 5 and result3["score"] == 5.0
+    assert result3["points_awarded"] == 5, result3["points_awarded"]
+    assert rankings_row(uid)["points"] == base + 13
+    print("3) 模拟考每题 1 分（8 对=8 分、5 对 2 错=5 分）；同日重复/重复结算不叠加  ✅")
 
 
 def check_sweep_expired_sessions() -> None:

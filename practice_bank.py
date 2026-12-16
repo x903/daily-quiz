@@ -16,9 +16,9 @@
 
 判分规则
 --------
-单选、多选均采用**完全匹配**：多选少选、多选、错选都算错，不给部分分，
-与阿里云 ACP 真实机考一致。得分按 `正确题数 × 总分 / 总题数` 折算，
-因此 100 题 / 100 分时每题 1 分，75 题 / 100 分时按比例折算。
+单选、多选均采用**完全匹配**：多选少选、多选、错选都算错，不给部分分。
+计分统一为**每题 1 分**：答对 1 题得 1 分，答错（含未作答）得 0 分，
+因此满分等于题量（100 题满分 100，20 题满分 20），不存在按比例折算。
 """
 from __future__ import annotations
 
@@ -41,17 +41,20 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 LEVEL_TAGS = ("基础", "进阶", "冲刺", "错题本")
 DIFFICULTIES = ("简单", "中等", "困难")
-QUESTION_TYPES = ("single", "multiple")
-TYPE_LABELS = {"single": "单选题", "multiple": "多选题"}
+# single / multiple 为模拟考题型；open 为面试题（问答题，无选项、自评）
+QUESTION_TYPES = ("single", "multiple", "open")
+TYPE_LABELS = {"single": "单选题", "multiple": "多选题", "open": "问答题"}
+# 题库模式：exam = 模拟考卷（默认，现有全部题库）；interview = 面试刷题集
+BANK_MODES = ("exam", "interview")
+BANK_MODE_LABELS = {"exam": "模拟考", "interview": "面试刷题"}
 
 STATUS_LABELS = {"draft": "草稿", "published": "已发布", "disabled": "已停用"}
 RULE_CODE_CUSTOM = "custom"
 RULE_NAME_CUSTOM = "自定义规则"
 
-# 模拟考积分：成绩 0~100 分按倍数折算；完成率不足 60% 视为无效练习（交白卷
-# 不计分），同一题库同一自然日只计一次，避免「开考→交卷」刷分。
-EXAM_POINTS_PER_SCORE = 2
-EXAM_MIN_COMPLETION = 0.6
+# 模拟考积分：每答对 1 题得 1 分、答错 0 分（与每日答题一致）；同一用户 ×
+# 同一题库 × 同一自然日只计一次，避免「开考→交卷」重复刷分。
+MAX_DAILY_STARTS_PER_BANK = 20
 
 # 单用户单日对同一题库的开考场次上限：挡住脚本批量「开考→交白卷→换号再来」抓题。
 MAX_DAILY_STARTS_PER_BANK = 20
@@ -63,8 +66,10 @@ _last_sweep_at = 0.0
 SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{2,63}$")
 
 # 真实考试规则（可在后台修改；这里是首次启动的预置值）。
-# 说明：ACP 大模型官方只公布「75 题 / 100 分 / 80 分合格」，未公开单选多选
-# 拆分；平台默认 50 单选 + 25 多选，并在描述里明确标注，管理员可自行调整。
+# 说明：ACP 大模型官方只公布「75 题 / 80 分合格」，未公开单选多选拆分；
+# 平台按「每题 1 分、80% 合格」换算为 75 题 / 满分 75 / 60 分合格，默认 50
+# 单选 + 25 多选，并在描述里明确标注，管理员可自行调整题型等比例（满分固定
+# 等于总题数）。
 PRESET_RULES = (
     {
         "code": "aliyun-acp-cloud",
@@ -87,10 +92,10 @@ PRESET_RULES = (
         "total_questions": 75,
         "single_count": 50,
         "multiple_count": 25,
-        "total_score": 100,
-        "pass_score": 80,
+        "total_score": 75,
+        "pass_score": 60,
         "duration_minutes": 120,
-        "description": "共 75 题，满分 100 分，80 分及以上合格。官方未公开题型拆分，平台默认 50 单选 + 25 多选，可在后台调整。",
+        "description": "共 75 题，每题 1 分，满分 75 分，60 分及以上合格。官方未公开题型拆分，平台默认 50 单选 + 25 多选，可在后台调整。",
     },
 )
 
@@ -120,6 +125,16 @@ def _parse_dt(value: str) -> Optional[datetime]:
 
 def _conn():
     return models.get_conn()
+
+
+def _invalidate_syllabus_stats() -> None:
+    """题目导入 / 题库发布后主动清理大纲统计缓存（Redis 不可用时静默跳过）。"""
+    try:
+        import syllabus
+
+        syllabus.invalidate_stats()
+    except Exception:  # noqa: BLE001 - 缓存清理失败不影响主流程
+        pass
 
 
 def _json_list(raw) -> list:
@@ -238,13 +253,18 @@ def save_rule(code: str, payload: dict) -> dict:
     total = _int(payload.get("total_questions"))
     single = _int(payload.get("single_count"))
     multiple = _int(payload.get("multiple_count"))
-    total_score = _float(payload.get("total_score"), 100)
-    pass_score = _float(payload.get("pass_score"), 80)
+    total_score = _float(payload.get("total_score"), total)
+    pass_score = _float(payload.get("pass_score"), int(round(total * 0.8)))
     duration = _int(payload.get("duration_minutes"), 120)
     if total <= 0 or single < 0 or multiple < 0 or single + multiple != total:
         raise PracticeError("题量必须满足：单选题数 + 多选题数 = 总题数", 400, "VALIDATION")
-    if total_score <= 0 or not (0 <= pass_score <= total_score):
-        raise PracticeError("及格分必须在 0 与总分之间", 400, "VALIDATION")
+    if abs(total_score - total) > 0.01:
+        raise PracticeError(
+            f"计分规则统一为每题 1 分：满分必须等于总题数（当前总题数 {total}）",
+            400, "VALIDATION",
+        )
+    if pass_score < 0 or pass_score > total_score:
+        raise PracticeError("及格分必须在 0 与满分之间", 400, "VALIDATION")
     if not (1 <= duration <= 600):
         raise PracticeError("考试时长需在 1-600 分钟之间", 400, "VALIDATION")
     now = _now()
@@ -332,15 +352,21 @@ def _ongoing_map(conn, user_id: int) -> dict[int, dict]:
 def _bank_payload(row: dict, *, progress: Optional[dict] = None,
                   ongoing: Optional[dict] = None) -> dict:
     data = dict(row)
+    data["bank_mode"] = data.get("bank_mode") or "exam"
+    data["is_interview"] = data["bank_mode"] == "interview"
     data["status_label"] = STATUS_LABELS.get(data.get("status"), data.get("status") or "")
     data["rule_label"] = data.get("rule_name") or RULE_NAME_CUSTOM
-    data["is_mock"] = bool(data.get("rule_code")) and data.get("rule_code") != RULE_CODE_CUSTOM
+    data["is_mock"] = (bool(data.get("rule_code")) and data.get("rule_code") != RULE_CODE_CUSTOM
+                       and data["bank_mode"] == "exam")
     questions = _int(data.get("question_count"))
     if not questions:
         # 列表查询会带 question_count；单条查询时现算，避免调用方拿到 0。
         questions = _int(data.get("total_questions"))
     data["question_count"] = questions
-    data["type_mix"] = f"{_int(data.get('single_count'))} 单选 · {_int(data.get('multiple_count'))} 多选"
+    if data["is_interview"]:
+        data["type_mix"] = "问答题"
+    else:
+        data["type_mix"] = f"{_int(data.get('single_count'))} 单选 · {_int(data.get('multiple_count'))} 多选"
 
     p = progress or {}
     answered = _int(p.get("answered_count"))
@@ -371,11 +397,18 @@ def _bank_payload(row: dict, *, progress: Optional[dict] = None,
 
 def list_banks(*, user_id: int = 0, status: str = "all", keyword: str = "",
                vendor: str = "", cert_path: str = "", public_only: bool = True,
-               include_counts: bool = True) -> list[dict]:
-    """题库列表：带实际题量、题型分布、当前用户进度与未交卷场次。"""
+               include_counts: bool = True, bank_mode: str = "exam") -> list[dict]:
+    """题库列表：带实际题量、题型分布、当前用户进度与未交卷场次。
+
+    ``bank_mode`` 默认只返回模拟考卷（exam）；面试刷题集（interview）不挂在
+    认证页，由 /interview 独立入口展示。传空串可返回全部模式（后台用）。
+    """
     where, args = [], []
     if public_only:
         where.append("b.status = 'published'")
+    if bank_mode:
+        where.append("b.bank_mode = ?")
+        args.append(bank_mode)
     if vendor:
         where.append("b.vendor_slug = ?")
         args.append(vendor)
@@ -471,6 +504,9 @@ def _validate_bank_fields(payload: dict, existing: Optional[dict] = None) -> dic
     description = str(payload.get("description", existing["description"] if existing else "") or "").strip()
     if len(description) > 300:
         raise PracticeError("题库简介不能超过 300 字", 400, "VALIDATION")
+    bank_mode = str(payload.get("bank_mode", existing["bank_mode"] if existing else "exam") or "exam").strip()
+    if bank_mode not in BANK_MODES:
+        raise PracticeError("题库模式只能是 exam / interview", 400, "VALIDATION")
     rule_code = str(payload.get("rule_code", existing["rule_code"] if existing else RULE_CODE_CUSTOM) or RULE_CODE_CUSTOM).strip()
 
     conn = _conn()
@@ -481,32 +517,51 @@ def _validate_bank_fields(payload: dict, existing: Optional[dict] = None) -> dic
     if not category:
         raise PracticeError("所属认证不存在，请刷新后重新选择", 400, "VALIDATION")
 
-    rule = get_rule(rule_code)
-    if rule:
-        total = _int(rule["total_questions"])
-        single = _int(rule["single_count"])
-        multiple = _int(rule["multiple_count"])
-        total_score = _float(rule["total_score"], 100)
-        pass_score = _float(rule["pass_score"], 80)
-        duration = _int(rule["duration_minutes"], 120)
-        rule_name = rule["name"]
-    else:
+    if bank_mode == "interview":
+        # 面试刷题集不参与计时考试：没有单选/多选比例、及格线与时长，
+        # 题量只做展示与统计用途。
         rule_code = RULE_CODE_CUSTOM
+        rule_name = "面试刷题"
         total = _int(payload.get("total_questions", existing["total_questions"] if existing else 0))
-        single = _int(payload.get("single_count", existing["single_count"] if existing else 0))
-        multiple = _int(payload.get("multiple_count", existing["multiple_count"] if existing else 0))
-        total_score = _float(payload.get("total_score", existing["total_score"] if existing else 100), 100)
-        pass_score = _float(payload.get("pass_score", existing["pass_score"] if existing else 80), 80)
-        duration = _int(payload.get("duration_minutes", existing["duration_minutes"] if existing else 120), 120)
-        rule_name = RULE_NAME_CUSTOM
-        if total <= 0 or total > 300:
-            raise PracticeError("总题量需在 1-300 之间", 400, "VALIDATION")
-        if single < 0 or multiple < 0 or single + multiple != total:
-            raise PracticeError("题量必须满足：单选题数 + 多选题数 = 总题数", 400, "VALIDATION")
+        if total < 0 or total > 5000:
+            raise PracticeError("题量需在 0-5000 之间", 400, "VALIDATION")
+        single = 0
+        multiple = 0
+        total_score = total
+        pass_score = 0
+        duration = 0
+    else:
+        rule = get_rule(rule_code)
+        if rule:
+            total = _int(rule["total_questions"])
+            single = _int(rule["single_count"])
+            multiple = _int(rule["multiple_count"])
+            total_score = _float(rule["total_score"], total)
+            pass_score = _float(rule["pass_score"], round(total * 0.8))
+            duration = _int(rule["duration_minutes"], 120)
+            rule_name = rule["name"]
+        else:
+            rule_code = RULE_CODE_CUSTOM
+            total = _int(payload.get("total_questions", existing["total_questions"] if existing else 0))
+            single = _int(payload.get("single_count", existing["single_count"] if existing else 0))
+            multiple = _int(payload.get("multiple_count", existing["multiple_count"] if existing else 0))
+            total_score = _float(payload.get("total_score", existing["total_score"] if existing else total), total)
+            pass_score = _float(payload.get("pass_score", existing["pass_score"] if existing else round(total * 0.8)), round(total * 0.8))
+            duration = _int(payload.get("duration_minutes", existing["duration_minutes"] if existing else 120), 120)
+            rule_name = RULE_NAME_CUSTOM
+            if total <= 0 or total > 300:
+                raise PracticeError("总题量需在 1-300 之间", 400, "VALIDATION")
+            if single < 0 or multiple < 0 or single + multiple != total:
+                raise PracticeError("题量必须满足：单选题数 + 多选题数 = 总题数", 400, "VALIDATION")
+            if not (1 <= duration <= 600):
+                raise PracticeError("考试时长需在 1-600 分钟之间", 400, "VALIDATION")
+        if total > 0 and abs(total_score - total) > 0.01:
+            raise PracticeError(
+                f"计分规则统一为每题 1 分：满分必须等于总题数（当前总题数 {total}）",
+                400, "VALIDATION",
+            )
         if total_score <= 0 or not (0 <= pass_score <= total_score):
-            raise PracticeError("及格分必须在 0 与总分之间", 400, "VALIDATION")
-        if not (1 <= duration <= 600):
-            raise PracticeError("考试时长需在 1-600 分钟之间", 400, "VALIDATION")
+            raise PracticeError("及格分必须在 0 与满分之间", 400, "VALIDATION")
 
     return {
         "name": name,
@@ -515,6 +570,7 @@ def _validate_bank_fields(payload: dict, existing: Optional[dict] = None) -> dic
         "vendor_name": category["vendor_name"],
         "cert_name": category["cert_name"],
         "category_id": category["id"],
+        "bank_mode": bank_mode,
         "level_tag": level_tag,
         "difficulty": difficulty,
         "description": description,
@@ -544,13 +600,14 @@ def create_bank(payload: dict, created_by: str = "") -> dict:
             raise PracticeError("URL 标识已被占用，请换一个", 409, "SLUG_TAKEN")
         cur = conn.execute(
             "INSERT INTO question_banks (slug, name, vendor_slug, vendor_name, cert_path, "
-            "cert_name, category_id, level_tag, difficulty, description, rule_code, rule_name, "
+            "cert_name, category_id, bank_mode, level_tag, difficulty, description, rule_code, rule_name, "
             "total_questions, single_count, multiple_count, score_per_question, total_score, "
             "pass_score, duration_minutes, status, sort_order, created_by, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)",
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'draft', ?, ?, ?, ?)",
             (
                 slug, fields["name"], fields["vendor_slug"], fields["vendor_name"],
                 fields["cert_path"], fields["cert_name"], fields["category_id"],
+                fields["bank_mode"],
                 fields["level_tag"], fields["difficulty"], fields["description"],
                 fields["rule_code"], fields["rule_name"], fields["total_questions"],
                 fields["single_count"], fields["multiple_count"], fields["score_per_question"],
@@ -586,13 +643,14 @@ def update_bank(bank_id: int, payload: dict) -> dict:
             raise PracticeError("URL 标识已被其它题库占用", 409, "SLUG_TAKEN")
         conn.execute(
             "UPDATE question_banks SET slug=?, name=?, vendor_slug=?, vendor_name=?, "
-            "cert_path=?, cert_name=?, category_id=?, level_tag=?, difficulty=?, description=?, "
+            "cert_path=?, cert_name=?, category_id=?, bank_mode=?, level_tag=?, difficulty=?, description=?, "
             "rule_code=?, rule_name=?, total_questions=?, single_count=?, multiple_count=?, "
             "score_per_question=?, total_score=?, pass_score=?, duration_minutes=?, "
             "sort_order=?, updated_at=? WHERE id=?",
             (
                 slug, fields["name"], fields["vendor_slug"], fields["vendor_name"],
                 fields["cert_path"], fields["cert_name"], fields["category_id"],
+                fields["bank_mode"],
                 fields["level_tag"], fields["difficulty"], fields["description"],
                 fields["rule_code"], fields["rule_name"], fields["total_questions"],
                 fields["single_count"], fields["multiple_count"], fields["score_per_question"],
@@ -607,9 +665,18 @@ def update_bank(bank_id: int, payload: dict) -> dict:
 
 
 def publish_check(bank: dict) -> list[str]:
-    """发布前校验：题量、单选/多选比例、规则快照必须完全一致。"""
+    """发布前校验：题量、单选/多选比例、规则快照必须完全一致。
+
+    面试刷题集（bank_mode='interview'）只校验「至少有一道题」，
+    不校验单选/多选比例与考试规则。
+    """
     errors: list[str] = []
     if bank["status"] == "published":
+        return errors
+    actual_total = _int(bank.get("question_count"))
+    if (bank.get("bank_mode") or "exam") == "interview":
+        if actual_total == 0:
+            errors.append("面试题库内还没有题目，至少需要 1 道题")
         return errors
     total = _int(bank["total_questions"])
     single = _int(bank["single_count"])
@@ -671,6 +738,7 @@ def set_bank_status(bank_id: int, status: str) -> dict:
         conn.commit()
     finally:
         conn.close()
+    _invalidate_syllabus_stats()
     return get_bank(bank_id, by_id=True)
 
 
@@ -781,6 +849,9 @@ def list_questions(bank_id: int, keyword: str = "") -> list[dict]:
             item = dict(row)
             item["options"] = _json_dict(item.get("options"))
             item["answer"] = _json_list(item.get("answer"))
+            item["answer_md"] = item.get("answer_md") or ""
+            item["key_points"] = _json_list(item.get("key_points"))
+            item["follow_ups"] = _json_list(item.get("follow_ups"))
             item["type_label"] = TYPE_LABELS.get(item["type"], item["type"])
             if keyword and keyword.strip().lower() not in (item["question"] + item.get("explanation", "")).lower():
                 continue
@@ -793,10 +864,36 @@ def list_questions(bank_id: int, keyword: str = "") -> list[dict]:
 def _validate_question(payload: dict, existing: Optional[dict] = None) -> dict:
     qtype = str(payload.get("type", existing["type"] if existing else "single") or "single").strip()
     if qtype not in QUESTION_TYPES:
-        raise PracticeError("题型只能是单选题或多选题", 400, "VALIDATION")
+        raise PracticeError("题型只能是单选题、多选题或问答题", 400, "VALIDATION")
     question = str(payload.get("question", existing["question"] if existing else "") or "").strip()
     if len(question) < 5:
         raise PracticeError("题干至少 5 个字符", 400, "VALIDATION")
+    difficulty = str(payload.get("difficulty", existing["difficulty"] if existing else "中等") or "中等").strip()
+    if difficulty not in DIFFICULTIES:
+        difficulty = "中等"
+    explanation = str(payload.get("explanation", existing["explanation"] if existing else "") or "").strip()
+
+    if qtype == "open":
+        # 问答题：无选项、无字母答案；必须有参考答案，关键点与追问可为空数组。
+        answer_md = str(payload.get("answer_md", existing.get("answer_md") if existing else "") or "").strip()
+        if not answer_md:
+            raise PracticeError("问答题必须有参考答案", 400, "VALIDATION")
+        raw_points = payload.get("key_points", existing.get("key_points") if existing else [])
+        raw_follow = payload.get("follow_ups", existing.get("follow_ups") if existing else [])
+        key_points = [str(x).strip() for x in _json_list(raw_points) if str(x).strip()]
+        follow_ups = [str(x).strip() for x in _json_list(raw_follow) if str(x).strip()]
+        return {
+            "type": "open",
+            "question": question,
+            "options": {},
+            "answer": [],
+            "explanation": explanation,
+            "difficulty": difficulty,
+            "answer_md": answer_md,
+            "key_points": key_points,
+            "follow_ups": follow_ups,
+        }
+
     raw_options = payload.get("options", existing["options"] if existing else None)
     if isinstance(raw_options, str):
         raw_options = _json_dict(raw_options)
@@ -814,10 +911,6 @@ def _validate_question(payload: dict, existing: Optional[dict] = None) -> dict:
         raise PracticeError("单选题只能有一个正确答案", 400, "VALIDATION")
     if qtype == "multiple" and len(answer) < 2:
         raise PracticeError("多选题至少需要两个正确答案", 400, "VALIDATION")
-    difficulty = str(payload.get("difficulty", existing["difficulty"] if existing else "中等") or "中等").strip()
-    if difficulty not in DIFFICULTIES:
-        difficulty = "中等"
-    explanation = str(payload.get("explanation", existing["explanation"] if existing else "") or "").strip()
     return {
         "type": qtype,
         "question": question,
@@ -825,6 +918,9 @@ def _validate_question(payload: dict, existing: Optional[dict] = None) -> dict:
         "answer": answer,
         "explanation": explanation,
         "difficulty": difficulty,
+        "answer_md": "",
+        "key_points": [],
+        "follow_ups": [],
     }
 
 
@@ -833,6 +929,11 @@ def add_question(bank_id: int, payload: dict) -> dict:
     if not bank:
         raise PracticeError("题库不存在", 404, "NOT_FOUND")
     fields = _validate_question(payload)
+    mode = bank.get("bank_mode") or "exam"
+    if mode == "interview" and fields["type"] != "open":
+        raise PracticeError("面试题库只支持问答题", 400, "VALIDATION")
+    if mode != "interview" and fields["type"] == "open":
+        raise PracticeError("问答题只能导入到面试题库", 400, "VALIDATION")
     conn = _conn()
     try:
         row = conn.execute(
@@ -843,13 +944,17 @@ def add_question(bank_id: int, payload: dict) -> dict:
         now = _now()
         cur = conn.execute(
             "INSERT INTO bank_questions (bank_id, type, question, options, answer, explanation, "
-            "difficulty, sort_order, status, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)",
+            "difficulty, sort_order, status, answer_md, key_points, follow_ups, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)",
             (
                 int(bank_id), fields["type"], fields["question"],
                 json.dumps(fields["options"], ensure_ascii=False),
                 json.dumps(fields["answer"], ensure_ascii=False),
-                fields["explanation"], fields["difficulty"], sort_order, now, now,
+                fields["explanation"], fields["difficulty"], sort_order,
+                fields["answer_md"],
+                json.dumps(fields["key_points"], ensure_ascii=False),
+                json.dumps(fields["follow_ups"], ensure_ascii=False),
+                now, now,
             ),
         )
         qid = int(cur.lastrowid)
@@ -871,13 +976,17 @@ def update_question(question_id: int, payload: dict) -> None:
         fields = _validate_question(payload, existing)
         conn.execute(
             "UPDATE bank_questions SET type=?, question=?, options=?, answer=?, "
-            "explanation=?, difficulty=?, sort_order=?, updated_at=? WHERE id=?",
+            "explanation=?, difficulty=?, sort_order=?, answer_md=?, key_points=?, "
+            "follow_ups=?, updated_at=? WHERE id=?",
             (
                 fields["type"], fields["question"],
                 json.dumps(fields["options"], ensure_ascii=False),
                 json.dumps(fields["answer"], ensure_ascii=False),
                 fields["explanation"], fields["difficulty"],
                 _int(payload.get("sort_order", existing.get("sort_order"))),
+                fields["answer_md"],
+                json.dumps(fields["key_points"], ensure_ascii=False),
+                json.dumps(fields["follow_ups"], ensure_ascii=False),
                 _now(), int(question_id),
             ),
         )
@@ -930,6 +1039,8 @@ def import_questions(bank_id: int, text: str, fmt: str = "markdown") -> dict:
                 inserted += 1
             except PracticeError as exc:
                 failed.append({"question": q.question[:40], "reason": exc.message})
+    if inserted:
+        _invalidate_syllabus_stats()
     return {"inserted": inserted, "failed": failed}
 
 
@@ -940,8 +1051,12 @@ IMPORT_BANK_CREATOR = "system:import"
 
 
 def _published_question_ids(conn, category_id: int = 0) -> list[int]:
-    """取已发布模拟题库中的可用题目 id（category_id=0 表示全站）。"""
-    where = ["b.status = 'published'", "bq.status = 'active'"]
+    """取已发布模拟题库中的可用题目 id（category_id=0 表示全站）。
+
+    只取模拟考卷（bank_mode='exam'）：面试刷题集是开放问答，不能进入
+    每日答题抽题池。
+    """
+    where = ["b.status = 'published'", "b.bank_mode = 'exam'", "bq.status = 'active'"]
     args: list = []
     if category_id:
         where.append("b.category_id = ?")
@@ -1099,7 +1214,8 @@ def import_paper_as_bank(
         conn = _conn()
         try:
             dup = conn.execute(
-                "SELECT id FROM question_banks WHERE category_id = ? AND name = ? AND created_by = ?",
+                "SELECT id FROM question_banks WHERE category_id = ? AND name = ? "
+                "AND created_by = ? AND bank_mode = 'exam'",
                 (int(category["id"]), name, IMPORT_BANK_CREATOR),
             ).fetchone()
         finally:
@@ -1144,8 +1260,115 @@ def import_paper_as_bank(
             "bank": fresh, "publish_errors": errors}
 
 
-def delete_auto_import_banks(category_id: int) -> int:
-    """删除该认证下由「题库导入」自动创建的模拟题库（覆盖导入时清理旧卷）。
+def import_interview_as_bank(
+    category: dict,
+    text: str,
+    filename: str = "",
+    created_by: str = IMPORT_BANK_CREATOR,
+) -> dict:
+    """把一份面试题 Markdown 导入为面试刷题集（bank_mode='interview'）并发布。
+
+    与 ``import_paper_as_bank`` 的区别：
+    - 解析器用 ``parser.parse_interview_markdown``（开放问答，不是 ABCD）；
+    - 题目类型固定为 ``open``，答案写入 answer_md / key_points / follow_ups；
+    - 同文件名重复上传只替换自动创建的面试题库，不碰同名模拟考卷。
+
+    Args:
+        category: 面试方向对应的 cert_categories 行（path_slug=interview/<slug>）。
+        text: 面试题 Markdown 正文。
+        filename: 原始文件名，同时作为题库名称。
+        created_by: 自动导入统一为 ``system:import``。
+
+    Returns:
+        含 created / inserted / failed / bank / publish_errors / reason 的字典。
+    """
+    import parser
+
+    direction_slug = ""
+    if str(category.get("path_slug") or "").startswith("interview/"):
+        direction_slug = category["path_slug"].split("/", 1)[1]
+
+    result = parser.parse_interview_markdown(text)
+    failed = list(result.failed)
+    if result.error:
+        return {"created": False, "inserted": 0, "failed": failed, "bank": None,
+                "publish_errors": [], "reason": result.error}
+    if direction_slug and result.direction_slug and result.direction_slug != direction_slug:
+        return {
+            "created": False, "inserted": 0, "failed": failed, "bank": None,
+            "publish_errors": [],
+            "reason": f"文件方向「{result.direction_name}」与所选方向不一致",
+        }
+    valid = result.questions
+    if not valid:
+        return {"created": False, "inserted": 0, "failed": failed, "bank": None,
+                "publish_errors": [], "reason": "没有可导入的面试题"}
+
+    stem = ""
+    if filename:
+        stem = filename.rsplit("/", 1)[-1].rsplit("\\", 1)[-1]
+        if "." in stem:
+            stem = stem.rsplit(".", 1)[0]
+    name = (stem.strip() or f"{category['cert_name']}")[:80]
+
+    if filename:
+        conn = _conn()
+        try:
+            dup = conn.execute(
+                "SELECT id FROM question_banks WHERE category_id = ? AND name = ? "
+                "AND created_by = ? AND bank_mode = 'interview'",
+                (int(category["id"]), name, IMPORT_BANK_CREATOR),
+            ).fetchone()
+        finally:
+            conn.close()
+        if dup:
+            try:
+                delete_bank(int(dup["id"]))
+            except PracticeError:
+                pass  # 已有自评记录时保留旧库，另建一份
+
+    payload = {
+        "name": name,
+        "cert_path": category["path_slug"],
+        "bank_mode": "interview",
+        "level_tag": "基础",
+        "difficulty": "中等",
+        "description": "",
+        "rule_code": RULE_CODE_CUSTOM,
+        "total_questions": len(valid),
+        "single_count": 0,
+        "multiple_count": 0,
+        "total_score": len(valid),
+        "pass_score": 0,
+        "duration_minutes": 0,
+    }
+    created = create_bank(payload, created_by=created_by)
+    for q in valid:
+        add_question(created["id"], {
+            "type": "open",
+            "question": q.question,
+            "answer_md": q.answer_md,
+            "key_points": q.key_points,
+            "follow_ups": q.follow_ups,
+            "explanation": q.topics,
+            "difficulty": q.difficulty,
+        })
+    fresh = get_bank(created["id"], by_id=True)
+    errors = publish_check(fresh)
+    if not errors:
+        set_bank_status(created["id"], "published")
+        fresh = get_bank(created["id"], by_id=True)
+    return {"created": True, "inserted": len(valid), "failed": failed,
+            "bank": fresh, "publish_errors": errors,
+            "direction_slug": result.direction_slug}
+
+
+def delete_auto_import_banks(category_id: int, bank_mode: str = "exam") -> int:
+    """删除该分类下由「题库导入」自动创建的题库（覆盖导入时清理旧卷）。
+
+    Args:
+        category_id: 认证分类 id。
+        bank_mode: 只清理指定模式的自动题库，避免误删同名的模拟考卷 / 面试集。
 
     Returns:
         实际删除的题库数量。
@@ -1153,8 +1376,9 @@ def delete_auto_import_banks(category_id: int) -> int:
     conn = _conn()
     try:
         rows = conn.execute(
-            "SELECT id FROM question_banks WHERE category_id = ? AND created_by = ?",
-            (int(category_id), IMPORT_BANK_CREATOR),
+            "SELECT id FROM question_banks WHERE category_id = ? AND created_by = ? "
+            "AND bank_mode = ?",
+            (int(category_id), IMPORT_BANK_CREATOR, bank_mode),
         ).fetchall()
     finally:
         conn.close()
@@ -1280,6 +1504,56 @@ def start_session(user_id: int, bank: dict, *, restart: bool = False) -> dict:
         conn.close()
 
 
+def create_scoped_session(user_id: int, scope: dict, cert_path: str = "") -> dict:
+    """按大纲 scope 创建练习场次（v1.2）。
+
+    组卷、范围校验与时长折算由 ``syllabus.resolve_scope`` 完成；这里负责落库：
+    ``bank_id`` 写主题库、``syllabus_id`` 写本次大纲、``scope_json`` 写范围快照，
+    判分 / 进度 / 积分 / 错题本沿用现有链路。
+    """
+    import syllabus
+
+    resolved = syllabus.resolve_scope(scope, cert_path=cert_path)
+    bank = resolved["bank"]
+    if not bank or bank.get("status") != "published":
+        raise PracticeError("该大纲暂无关联的已发布题库，请稍后再试", 422, "NO_QUESTIONS")
+    _sweep_if_due()
+    conn = _conn()
+    try:
+        _check_daily_starts(conn, int(user_id), int(bank["id"]))
+        ids = [int(x) for x in resolved["question_ids"]]
+        if not ids:
+            raise PracticeError("所选范围没有可用题目，请调整范围后重试", 422, "NO_QUESTIONS")
+        token = secrets.token_urlsafe(24)
+        now_dt = datetime.now()
+        started = now_dt.strftime("%Y-%m-%d %H:%M:%S")
+        duration_min = max(0, _int(resolved.get("duration_minutes"), 0))
+        deadline = (
+            (now_dt + timedelta(minutes=duration_min)).strftime("%Y-%m-%d %H:%M:%S")
+            if duration_min > 0 else ""
+        )
+        cur = conn.execute(
+            "INSERT INTO bank_practice_sessions (token, bank_id, syllabus_id, user_id, "
+            "question_ids, scope_json, answers, total, answered, correct, score, accuracy, "
+            "status, current_index, started_at, deadline_at, finished_at, duration, "
+            "submit_reason, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, '{}', ?, 0, 0, 0, 0, 'ongoing', 0, ?, ?, '', 0, '', ?)",
+            (
+                token, int(bank["id"]), int(resolved["syllabus_id"]), int(user_id),
+                json.dumps(ids), json.dumps(resolved["scope_json"], ensure_ascii=False),
+                len(ids), started, deadline, started,
+            ),
+        )
+        session_id = int(cur.lastrowid)
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM bank_practice_sessions WHERE id = ?", (session_id,)
+        ).fetchone()
+        return _session_payload(conn, dict(row), bank)
+    finally:
+        conn.close()
+
+
 def _session_payload(conn, session: dict, bank: Optional[dict] = None) -> dict:
     if bank is None:
         row = conn.execute("SELECT * FROM question_banks WHERE id = ?", (session["bank_id"],)).fetchone()
@@ -1301,6 +1575,8 @@ def _session_payload(conn, session: dict, bank: Optional[dict] = None) -> dict:
             "difficulty": q["difficulty"],
         })
     answers = _json_dict(session.get("answers"))
+    scope_json = _json_dict(session.get("scope_json"))
+    duration_minutes = _int(scope_json.get("duration_minutes")) or _int(bank.get("duration_minutes"))
     payload = {
         "token": session["token"],
         "status": session["status"],
@@ -1310,8 +1586,11 @@ def _session_payload(conn, session: dict, bank: Optional[dict] = None) -> dict:
         "started_at": session.get("started_at") or "",
         "deadline_at": session.get("deadline_at") or "",
         "remaining_seconds": _remaining_seconds(session) if session["status"] == "ongoing" else 0,
-        "duration_minutes": _int(bank.get("duration_minutes")),
+        "duration_minutes": duration_minutes,
         "submit_reason": session.get("submit_reason") or "",
+        "bank_id": _int(session.get("bank_id")),
+        "syllabus_id": _int(session.get("syllabus_id")),
+        "scope_json": scope_json,
         "bank": {
             "id": bank.get("id"), "slug": bank.get("slug"), "name": bank.get("name"),
             "cert_name": bank.get("cert_name"), "level_tag": bank.get("level_tag"),
@@ -1471,7 +1750,8 @@ def _grade(session: dict, qmap: dict[int, dict]) -> dict:
         if submitted and submitted == set(_json_list(q.get("answer"))):
             correct += 1
     total = len(ids)
-    score = round(correct * _float(session.get("_total_score"), 100) / total, 1) if total else 0
+    # 每题 1 分：答对得 1 分，答错（含未作答）得 0 分，不再按总分比例折算。
+    score = float(correct)
     return {"correct": correct, "total": total, "score": score,
             "accuracy": round(correct / total * 100, 1) if total else 0}
 
@@ -1510,7 +1790,18 @@ def _result_payload(conn, session: dict, bank: dict, qmap: dict[int, dict]) -> d
             "difficulty": q.get("difficulty"),
         })
     score = _float(session.get("score"))
-    pass_score = _float(bank.get("pass_score"), 60)
+    total = _int(session.get("total"))
+    scope_json = _json_dict(session.get("scope_json"))
+    if session.get("syllabus_id") and scope_json:
+        # 按大纲组卷：站内满分 = 本场实际题量（答对 1 题 1 分），及格线按主题库比例折算
+        total_score = float(total)
+        base_total = _float(bank.get("total_score"))
+        base_pass = _float(bank.get("pass_score"))
+        pass_score = round(base_pass / base_total * total, 2) if base_total > 0 else 0.0
+    else:
+        # 满分 = 题量（每题 1 分）；旧题库快照异常时兜底为总题数
+        total_score = _float(bank.get("total_score")) or float(total)
+        pass_score = _float(bank.get("pass_score"), 0)
     # 刚结算完的场次由 finalize 直接把积分带回来：MySQL 默认 REPEATABLE READ，
     # 交卷连接还停留在旧快照上，再查一次 bank_exam_awards 会看不到本事务刚提交的行。
     if "_points_awarded" in session:
@@ -1523,16 +1814,17 @@ def _result_payload(conn, session: dict, bank: dict, qmap: dict[int, dict]) -> d
     return {
         "session_token": session["token"],
         "score": score,
-        "total_score": _float(bank.get("total_score"), 100),
+        "total_score": total_score,
         "pass_score": pass_score,
         "passed": score >= pass_score,
         "correct": _int(session.get("correct")),
-        "total": _int(session.get("total")),
+        "total": total,
         "accuracy": _float(session.get("accuracy")),
         "duration": _int(session.get("duration")),
         "finished_at": session.get("finished_at") or "",
         "submit_reason": session.get("submit_reason") or "",
         "points_awarded": points_awarded,
+        "scope_json": scope_json,
         "wrong_count": sum(1 for item in items if not item["is_correct"]),
         "unanswered_count": sum(1 for item in items if not item["your_answer"]),
         "items": items,
@@ -1554,12 +1846,10 @@ def _explanation_html(text: str) -> str:
 
 
 def _award_exam_points(conn, session: dict, stats: dict, finished_at: str) -> int:
-    """把一场模拟考折算成积分并累加到日 / 周 / 月榜，返回本次积分。
+    """把一场模拟考结算为积分并累加到日 / 周 / 月榜，返回本次积分。
 
-    规则（与 README「积分规则」一致）：
-    - 完成率 = 已作答题数 / 本卷总题数，低于 60% 视为无效练习，不计分；
-    - 积分 = 正确率 × `EXAM_POINTS_PER_SCORE`（100% 正确 → 200 积分），
-      用正确率而不是原始分，避免不同满分（30 / 75 / 100 分卷）之间不可比；
+    规则（与每日答题、README「积分规则」一致）：
+    - 答对 1 题得 1 分、答错（含未作答）得 0 分，不再按正确率放大或折算；
     - 同一用户 × 同一题库 × 同一自然日只计一次，重复练习不叠加。
 
     幂等：`finalize` 里的条件更新保证只有一次调用能走到这里，
@@ -1568,11 +1858,7 @@ def _award_exam_points(conn, session: dict, stats: dict, finished_at: str) -> in
     total = _int(session.get("total"))
     if total <= 0:
         return 0
-    answered = sum(1 for value in _json_dict(session.get("answers")).values() if value)
-    if answered / total < EXAM_MIN_COMPLETION:
-        return 0
-    accuracy = _float(stats.get("accuracy"))
-    points = int(round(accuracy * EXAM_POINTS_PER_SCORE))
+    points = max(0, _int(stats.get("correct")))
     if points <= 0:
         return 0
     earned_date = (finished_at or _now())[:10]
@@ -1596,11 +1882,13 @@ def _award_exam_points(conn, session: dict, stats: dict, finished_at: str) -> in
     import bank as bank_module
 
     for period_type in ("day", "week", "month"):
-        bank_module.bump_ranking(period_type, int(session["user_id"]), accuracy,
+        # 榜单最高分同样按每题 1 分记录（与积分同口径）
+        bank_module.bump_ranking(period_type, int(session["user_id"]),
+                                 _int(stats.get("score")),
                                  earned_date, points=points, conn=conn)
-    logger.info("模拟考积分入账 user=%s bank=%s session=%s score=%s points=%s",
+    logger.info("模拟考积分入账 user=%s bank=%s session=%s correct=%s score=%s points=%s",
                 session["user_id"], session["bank_id"], session["id"],
-                stats.get("score"), points)
+                stats.get("correct"), stats.get("score"), points)
     return points
 
 
@@ -1622,12 +1910,13 @@ def finalize(session: dict, *, reason: str = "manual") -> dict:
         bank = dict(bank_row) if bank_row else {}
         ids = [int(x) for x in _json_list(session.get("question_ids"))]
         qmap = _load_questions(conn, ids)
-        session["_total_score"] = _float(bank.get("total_score"), 100)
         stats = _grade(session, qmap)
         now_dt = datetime.now()
         started = _parse_dt(session.get("started_at")) or now_dt
         actual_seconds = max(0, int((now_dt - started).total_seconds()))
-        limit_seconds = _int(bank.get("duration_minutes")) * 60
+        scope_json = _json_dict(session.get("scope_json"))
+        eff_duration = _int(scope_json.get("duration_minutes")) or _int(bank.get("duration_minutes"))
+        limit_seconds = eff_duration * 60
         if reason == "timeout" and limit_seconds:
             duration = limit_seconds
         else:

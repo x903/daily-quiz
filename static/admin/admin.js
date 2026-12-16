@@ -14,7 +14,9 @@
         categories:{ title: '认证分类',   sub: '34 个三级认证分类：题量、难度、上架状态与 SEO' },
         questions: { title: '题库管理',   sub: '按认证分类检索、新增、编辑与删除题目' },
         practice:  { title: '模拟题库',   sub: '按真实考试规则组卷、发布，并查看练习人次与平均分' },
-        rankings:  { title: '排行榜数据', sub: '按日 / 周 / 月查看积分榜' }
+        syllabus:  { title: '考试大纲管理', sub: '按认证维护考试大纲、知识域与知识点配额，跟踪覆盖缺口并发布新版本' },
+        rankings:  { title: '排行榜数据', sub: '按日 / 周 / 月查看积分榜' },
+        banners:   { title: '广告位管理', sub: '上传首页顶部 Banner，配置文案、跳转与投放时间' }
     };
     var view = document.getElementById('view');
     var titleEl = document.getElementById('page-title');
@@ -70,9 +72,16 @@
         toastTimer = setTimeout(function () { toastEl.hidden = true; }, 3200);
     }
 
+    function parseHash() {
+        // 支持 #syllabus（列表）与 #syllabus/6（详情，第二段为大纲 id）
+        var raw = (location.hash || '').replace('#', '').split('?')[0];
+        var seg = raw.split('/');
+        var key = seg[0] || '';
+        return { key: SECTIONS[key] ? key : 'overview', arg: seg[1] || '' };
+    }
+
     function currentSection() {
-        var key = (location.hash || '').replace('#', '').split('?')[0];
-        return SECTIONS[key] ? key : 'overview';
+        return parseHash().key;
     }
 
     function activateMenu(key) {
@@ -852,32 +861,65 @@
 
     async function renderBankImport() {
         var cats = await loadCategoryOptions();
+        function optionsFor(mode) {
+            var list = cats.filter(function (c) {
+                var isInterview = c.vendor_slug === 'interview' || String(c.path_slug || '').indexOf('interview/') === 0;
+                return mode === 'interview' ? isInterview : !isInterview;
+            });
+            return categoryOptionsHtml(list, '');
+        }
         view.innerHTML = '<div class="card">' +
-            '<div class="notice">导入前必须选择三级认证分类。导入成功后会自动生成一个已发布的「模拟题库」，题目同时进入该认证的模拟题库列表与每日答题抽题池，学员可针对性练习。</div>' +
+            '<div class="notice">导入前必须选择分类：' +
+                '<b>认证题库</b>（选择题）导入后会双写旧题库并自动生成已发布的「模拟题库」，题目同时进入该认证的模拟题库与每日答题抽题池；' +
+                '<b>面试题库</b>（问答题）会按方向生成「面试刷题集」，题干公开、答案仅登录可见。' +
+            '</div>' +
             '<form id="bank-import-form">' +
-                '<label>认证分类（必选）</label><select name="category_id" required>' +
-                    '<option value="">请选择认证分类</option>' + categoryOptionsHtml(cats, '') + '</select>' +
+                '<label>题库类型</label><select name="bank_mode" id="bank-mode">' +
+                    '<option value="exam">认证题库（单选 / 多选）</option>' +
+                    '<option value="interview">面试题库（问答题，含参考答案 / 关键点 / 追问）</option>' +
+                '</select>' +
+                '<label style="margin-top:12px">认证分类（必选）</label><select name="category_id" id="bank-category" required>' +
+                    '<option value="">请选择认证分类</option>' + optionsFor('exam') + '</select>' +
                 '<label style="margin-top:12px">上传文件（Markdown / JSON）</label>' +
                 '<input type="file" name="file" accept=".md,.markdown,.json,.txt">' +
                 '<label style="margin-top:12px">或粘贴题目内容</label>' +
-                '<textarea name="markdown" rows="10" placeholder="支持 Markdown 题目格式，或 JSON questions 数组"></textarea>' +
-                '<label style="margin-top:12px"><input type="checkbox" name="overwrite" value="1"> 覆盖该分类下的现有题目</label>' +
+                '<textarea name="markdown" rows="10" placeholder="选择题：支持 Markdown 题目格式或 JSON questions 数组；面试题：按「## 方向名 / ### Q1 题干 / **参考答案** / **关键点** / **追问**」组织"></textarea>' +
+                '<label style="margin-top:12px"><input type="checkbox" name="overwrite" value="1"> 覆盖该分类下的现有题目（仅替换自动导入的同名题库）</label>' +
                 '<div class="btn-row" style="margin-top:16px"><button type="submit" class="btn">开始导入</button></div>' +
             '</form><div id="import-result" style="margin-top:16px"></div></div>';
+        var modeSelect = document.getElementById('bank-mode');
+        var categorySelect = document.getElementById('bank-category');
+        modeSelect.addEventListener('change', function () {
+            var isInterview = modeSelect.value === 'interview';
+            categorySelect.innerHTML = '<option value="">' + (isInterview ? '请选择面试方向' : '请选择认证分类') + '</option>' +
+                optionsFor(modeSelect.value);
+            categorySelect.required = true;
+        });
         document.getElementById('bank-import-form').addEventListener('submit', async function (e) {
             e.preventDefault();
             var form = e.target;
             var data = new FormData(form);
-            if (!data.get('category_id')) { toast('请选择认证分类', 'err'); return; }
+            if (!data.get('category_id')) {
+                toast(modeSelect.value === 'interview' ? '请选择面试方向' : '请选择认证分类', 'err');
+                return;
+            }
             var btn = form.querySelector('button[type=submit]');
             btn.disabled = true; btn.textContent = '导入中…';
             try {
                 var res = await api('/bank/import', { method: 'POST', body: data });
                 var d = res.data || {};
+                var practice = d.practice_bank || {};
+                var extra = '';
+                if (d.bank_mode === 'interview') {
+                    extra = practice.name
+                        ? '（面试题库：' + esc(practice.name) + '，' + esc(practice.inserted || 0) + ' 题，已发布）'
+                        : (practice.reason ? '（' + esc(practice.reason) + '）' : '');
+                }
                 document.getElementById('import-result').innerHTML =
-                    '<div class="notice">' + esc(res.message) + '（失败 ' + esc(d.failed || 0) + ' 道）</div>';
+                    '<div class="notice">' + esc(res.message) + '（失败 ' + esc(d.failed || 0) + ' 道）' + extra + '</div>';
                 toast(res.message, 'ok');
                 form.reset();
+                categorySelect.innerHTML = '<option value="">请选择认证分类</option>' + optionsFor('exam');
             } catch (err) {
                 toast(err.message, 'err');
             } finally {
@@ -944,7 +986,9 @@
             return '<tr>' +
                 '<td><b>' + esc(b.name) + '</b><div class="muted">/' + esc(b.slug) +
                     ' · 更新 ' + esc((b.updated_at || '').slice(0, 10)) + '</div></td>' +
-                '<td>' + esc(b.cert_name) + '<div class="muted">' + esc(b.level_tag) + ' · ' + esc(b.difficulty) + '</div></td>' +
+                '<td>' + esc(b.cert_name) + '<div class="muted">' +
+                    (b.bank_mode === 'interview' ? '面试题 · 问答题' : esc(b.level_tag) + ' · ' + esc(b.difficulty)) +
+                    '</div></td>' +
                 '<td><b>' + esc(b.question_count) + '</b> 题' +
                     '<div class="muted">每卷 ' + esc(b.total_questions) + ' 题 · ' +
                     esc(b.single_count) + ' 单选 · ' + esc(b.multiple_count) + ' 多选</div></td>' +
@@ -1064,7 +1108,7 @@
             total: bank ? bank.total_questions : 30,
             single: bank ? bank.single_count : 20,
             multiple: bank ? bank.multiple_count : 10,
-            score: bank ? bank.total_score : 30,
+            score: bank ? bank.total_questions : 30,
             pass: bank ? bank.pass_score : 24,
             duration: bank ? bank.duration_minutes : 45
         };
@@ -1092,7 +1136,7 @@
                     '<div><label>总题数</label><input id="pbf-total" type="number" min="1" max="300" value="' + values.total + '"></div>' +
                     '<div><label>单选题数</label><input id="pbf-single" type="number" min="0" value="' + values.single + '"></div>' +
                     '<div><label>多选题数</label><input id="pbf-multiple" type="number" min="0" value="' + values.multiple + '"></div>' +
-                    '<div><label>满分</label><input id="pbf-score" type="number" min="1" value="' + values.score + '"></div>' +
+                    '<div><label>满分（每题 1 分 = 总题数）</label><input id="pbf-score" type="number" min="1" value="' + values.score + '" readonly></div>' +
                     '<div><label>及格分</label><input id="pbf-pass" type="number" min="0" value="' + values.pass + '"></div>' +
                     '<div><label>考试时长（分钟）</label><input id="pbf-duration" type="number" min="1" max="600" value="' + values.duration + '"></div>' +
                 '</div>' +
@@ -1122,15 +1166,19 @@
                 document.getElementById('pbf-total').value = rule.total_questions;
                 document.getElementById('pbf-single').value = rule.single_count;
                 document.getElementById('pbf-multiple').value = rule.multiple_count;
-                document.getElementById('pbf-score').value = rule.total_score;
+                document.getElementById('pbf-score').value = rule.total_questions;
                 document.getElementById('pbf-pass').value = rule.pass_score;
                 document.getElementById('pbf-duration').value = rule.duration_minutes;
                 document.getElementById('pbf-rule-hint').textContent = rule.description +
                     '（题库将严格按此规则校验，题量不可单独修改）';
             } else {
-                document.getElementById('pbf-rule-hint').textContent = '自定义规则：请确保 单选题数 + 多选题数 = 总题数，发布时实际题目必须与声明完全一致。';
+                document.getElementById('pbf-rule-hint').textContent = '自定义规则：请确保 单选题数 + 多选题数 = 总题数；满分固定等于总题数（答对 1 题得 1 分）。';
             }
         }
+        // 满分固定等于总题数：总题数变化时同步，避免提交与计分规则冲突
+        document.getElementById('pbf-total').addEventListener('input', function () {
+            if (!ruleOf(ruleSel.value)) document.getElementById('pbf-score').value = this.value;
+        });
         ruleSel.addEventListener('change', syncRule);
         syncRule();
 
@@ -1359,7 +1407,7 @@
                     '<div><label>总题数</label><input name="total_questions" type="number" min="1" value="' + esc(rule.total_questions) + '" required></div>' +
                     '<div><label>单选题数</label><input name="single_count" type="number" min="0" value="' + esc(rule.single_count) + '" required></div>' +
                     '<div><label>多选题数</label><input name="multiple_count" type="number" min="0" value="' + esc(rule.multiple_count) + '" required></div>' +
-                    '<div><label>满分</label><input name="total_score" type="number" min="1" value="' + esc(rule.total_score) + '" required></div>' +
+                    '<div><label>满分（每题 1 分 = 总题数）</label><input name="total_score" type="number" min="1" value="' + esc(rule.total_questions) + '" readonly required></div>' +
                     '<div><label>及格分</label><input name="pass_score" type="number" min="0" value="' + esc(rule.pass_score) + '" required></div>' +
                     '<div><label>考试时长（分钟）</label><input name="duration_minutes" type="number" min="1" max="600" value="' + esc(rule.duration_minutes) + '" required></div>' +
                 '</div>' +
@@ -1371,6 +1419,13 @@
             '<div class="notice">修改规则只影响之后新建或重新保存的题库；已发布题库保存的是创建时的规则快照，' +
                 '如要同步请在题库编辑页重新保存。</div>' + (cards || '<div class="empty">暂无规则</div>'));
         Array.prototype.forEach.call(modalBody.querySelectorAll('[data-rule]'), function (form) {
+            var totalInput = form.querySelector('[name="total_questions"]');
+            var scoreInput = form.querySelector('[name="total_score"]');
+            if (totalInput && scoreInput) {
+                var syncScore = function () { scoreInput.value = totalInput.value; };
+                totalInput.addEventListener('input', syncScore);
+                syncScore();
+            }
             form.addEventListener('submit', async function (e) {
                 e.preventDefault();
                 var data = new FormData(form);
@@ -1387,11 +1442,1027 @@
         });
     }
 
+    // ---------------------------------------------------------------- 考试大纲（v1.2）
+    var sylListState = { q: '', vendor: '', status: '', gap: false, page: 1 };
+    var sylListCache = null;   // 最近一次列表响应：含 categories / vendors，供新建弹层复用
+    var sylState = null;       // 当前详情页工作副本（域 / 知识点行内编辑）
+    var sylKeepScroll = false; // 保存 / 发布 / 挂题后重绘详情时保持滚动位置
+
+    function fmtNum(value, digits) {
+        var n = Number(value);
+        if (!isFinite(n)) n = 0;
+        var p = Math.pow(10, digits === undefined ? 1 : digits);
+        return String(Math.round(n * p) / p);
+    }
+    function pad2(n) { return n < 10 ? '0' + n : String(n); }
+    function qTypeLabel(t) { return { single: '单选', multiple: '多选', judge: '判断', open: '问答' }[t] || t || ''; }
+    function sylPill(status) {
+        var labels = {
+            published: '已发布', draft: '草稿', retired: '已下线', missing: '未录入',
+            active: '有效', disabled: '已停用'
+        };
+        return '<span class="bank-pill is-' + esc(status) + '">' + esc(labels[status] || status) + '</span>';
+    }
+    function sylExportUrl() {
+        return API + '/syllabi/export?gap=' + (sylListState.gap ? '1' : '0') +
+            '&vendor=' + encodeURIComponent(sylListState.vendor || '') +
+            '&status=' + encodeURIComponent(sylListState.status || '') +
+            '&q=' + encodeURIComponent(sylListState.q || '');
+    }
+    function nextVersion(version) {
+        var v = String(version || '').trim();
+        var m = /^(.*?)(\d+)$/.exec(v);
+        var out = m ? (m[1] + (parseInt(m[2], 10) + 1)) : (v ? v + ' 修订' : 'V1.0');
+        return out.length > 24 ? out.slice(0, 24) : out;
+    }
+    function sylVal(id) {
+        var el = document.getElementById(id);
+        return el ? String(el.value || '').trim() : '';
+    }
+    function sylNum(id) {
+        var n = Number(sylVal(id));
+        return isFinite(n) ? n : 0;
+    }
+
+    async function renderSyllabusList() {
+        var qs = '?page=' + (sylListState.page || 1) +
+            '&vendor=' + encodeURIComponent(sylListState.vendor || '') +
+            '&status=' + encodeURIComponent(sylListState.status || '') +
+            '&q=' + encodeURIComponent(sylListState.q || '') +
+            (sylListState.gap ? '&gap=1' : '');
+        var res = await api('/syllabi' + qs);
+        var d = res.data;
+        sylListCache = d;
+        sylListState.page = d.page;
+        var s = d.summary || {};
+        var kpis = [
+            ['认证项目', s.total_certs || 0, '已录大纲 ' + (s.recorded || 0) + ' · 缺失 ' + (s.missing || 0)],
+            ['已发布大纲', s.published || 0, '草稿 ' + (s.draft || 0) + ' · 已下线 ' + (s.retired || 0) + ' · 历史发布 ' + (s.syllabi_published || 0)],
+            ['知识点覆盖率', fmtNum(s.coverage_pct) + '%', '已覆盖 ' + (s.node_covered || 0) + ' / ' + (s.node_total || 0) + ' 个知识点'],
+            ['配额达成率', fmtNum(s.quota_pct) + '%', '已挂 ' + (s.question_bound || 0) + ' / 配额 ' + (s.quota_total || 0) + ' · 缺口 ' + (s.gap_total || 0) + ' 题'],
+            ['待复核大纲', s.review_due || 0, '核对有效期 180 天' + (s.next_check_date ? ' · 下次 ' + s.next_check_date : '')]
+        ].map(function (p) {
+            return '<div class="kpi"><div class="num">' + esc(p[1]) + '</div><div class="label">' + esc(p[0]) +
+                '</div><div class="syl-kpi-sub">' + esc(p[2]) + '</div></div>';
+        }).join('');
+        var vendorOpts = ['<option value="">全部厂商</option>'].concat((d.vendors || []).map(function (v) {
+            return '<option value="' + esc(v.slug) + '"' + (sylListState.vendor === v.slug ? ' selected' : '') + '>' +
+                esc(v.name || v.slug) + '</option>';
+        })).join('');
+        var statusOpts = [['', '全部状态'], ['published', '已发布'], ['draft', '草稿'], ['retired', '已下线'], ['missing', '未录入']].map(function (it) {
+            return '<option value="' + it[0] + '"' + (sylListState.status === it[0] ? ' selected' : '') + '>' + it[1] + '</option>';
+        }).join('');
+        var rows = (d.items || []).map(function (r) {
+            var gapInfo = '';
+            if (!r.missing) {
+                gapInfo = '<div class="muted">已挂 ' + esc(r.question_bound) + ' / 配额 ' + esc(r.quota_total) +
+                    (r.gap > 0 ? ' · <span class="syl-gap-text">缺口 ' + esc(r.gap) + '</span>' : '') +
+                    (r.over_quota ? ' · <span class="syl-over-text">超配</span>' : '') + '</div>';
+            }
+            return '<tr>' +
+                '<td><b>' + esc(r.cert_name) + '</b><div class="muted">' + esc(r.path_slug || '') + ' · ' + esc(r.vendor_name || '') + '</div></td>' +
+                '<td>' + (r.missing ? '<span class="muted">—</span>' :
+                    '<b>' + esc(r.version) + '</b><div class="muted">' + esc(r.exam_code || '无考试代码') + '</div>') + '</td>' +
+                '<td>' + (r.missing ? '<span class="muted">—</span>' :
+                    '<b>' + fmtNum(r.coverage_pct) + '%</b><div class="muted">' + esc(r.node_covered) + ' / ' + esc(r.node_total) +
+                    ' 个知识点 · ' + esc(r.domain_count) + ' 个域</div>') + '</td>' +
+                '<td>' + (r.missing ? '<span class="muted">—</span>' :
+                    '<b>' + fmtNum(r.quota_pct) + '%</b>' + gapInfo) + '</td>' +
+                '<td>' + (r.missing ? '<span class="muted">—</span>' :
+                    esc(r.source_level_label || '—') + '<div class="muted">核对 ' + esc(r.checked_at || '—') + '</div>') + '</td>' +
+                '<td>' + sylPill(r.status) + '</td>' +
+                '<td><div class="row-actions">' +
+                    (r.syllabus_id
+                        ? '<a class="btn btn-ghost btn-sm" href="#syllabus/' + r.syllabus_id + '">编辑</a>'
+                        : '<button type="button" class="btn btn-sm" data-syl-new-cat="' + r.category_id + '">＋ 新建</button>') +
+                '</div></td></tr>';
+        }).join('');
+        var pager = '<div class="syl-pager">' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="syl-prev"' + (d.page <= 1 ? ' disabled' : '') + '>上一页</button>' +
+            '<span>第 ' + d.page + ' / ' + d.pages + ' 页 · 共 ' + d.total + ' 条' +
+                (d.total !== d.all_total ? '（全部 ' + d.all_total + ' 个认证）' : '') + '</span>' +
+            '<button type="button" class="btn btn-ghost btn-sm" id="syl-next"' + (d.page >= d.pages ? ' disabled' : '') + '>下一页</button>' +
+            '</div>';
+
+        view.innerHTML = '<div class="kpi-grid">' + kpis + '</div>' +
+            '<div class="card">' +
+                '<div class="pb-toolbar">' +
+                    '<input id="syl-q" type="search" placeholder="搜索认证 / 路径 / 版本 / 考试代码" value="' + esc(sylListState.q || '') + '">' +
+                    '<select id="syl-vendor">' + vendorOpts + '</select>' +
+                    '<select id="syl-status">' + statusOpts + '</select>' +
+                    '<label class="syl-check-label"><input type="checkbox" id="syl-gap"' + (sylListState.gap ? ' checked' : '') + '> 仅看缺口 / 未录入</label>' +
+                    '<button type="button" class="btn btn-ghost" id="syl-search">筛选</button>' +
+                    '<button type="button" class="btn" id="syl-new">＋ 新建大纲</button>' +
+                    '<a class="btn btn-ghost" href="' + esc(sylExportUrl()) + '" download>⇩ 导出缺口清单</a>' +
+                '</div>' +
+                '<div class="notice">发布硬校验：知识域权重合计 = 100、知识点配额合计 = 总题量 = 单选 + 多选、至少 1 套「已发布」题库关联到当前大纲；' +
+                    '软校验（知识点覆盖率 ≥ 90%、题库题目全部挂载、核对日期 ≤ 180 天）仅提示，不阻断发布。</div>' +
+                '<div style="overflow:auto"><table class="pb-table syl-table"><thead><tr>' +
+                    '<th>认证项目</th><th>大纲 / 版本</th><th>知识点覆盖</th><th>配额达成</th><th>来源</th><th>状态</th><th>操作</th>' +
+                '</tr></thead><tbody>' +
+                (rows || '<tr><td colspan="7" class="empty">没有符合筛选条件的认证项目</td></tr>') +
+                '</tbody></table></div>' + pager +
+            '</div>';
+
+        function applyFilters() {
+            sylListState.q = document.getElementById('syl-q').value.trim();
+            sylListState.vendor = document.getElementById('syl-vendor').value;
+            sylListState.status = document.getElementById('syl-status').value;
+            sylListState.gap = document.getElementById('syl-gap').checked;
+            sylListState.page = 1;
+            render().catch(function (e) { toast(e.message, 'err'); });
+        }
+        document.getElementById('syl-search').addEventListener('click', applyFilters);
+        document.getElementById('syl-q').addEventListener('keydown', function (e) { if (e.key === 'Enter') applyFilters(); });
+        ['syl-vendor', 'syl-status', 'syl-gap'].forEach(function (id) {
+            document.getElementById(id).addEventListener('change', applyFilters);
+        });
+        document.getElementById('syl-new').addEventListener('click', function () {
+            openSyllabusCreate(null).catch(function (e) { toast(e.message, 'err'); });
+        });
+        Array.prototype.forEach.call(view.querySelectorAll('[data-syl-new-cat]'), function (btn) {
+            btn.addEventListener('click', function () {
+                openSyllabusCreate(Number(btn.getAttribute('data-syl-new-cat'))).catch(function (e) { toast(e.message, 'err'); });
+            });
+        });
+        document.getElementById('syl-prev').addEventListener('click', function () {
+            if (d.page <= 1) return;
+            sylListState.page = d.page - 1;
+            render().catch(function (e) { toast(e.message, 'err'); });
+        });
+        document.getElementById('syl-next').addEventListener('click', function () {
+            if (d.page >= d.pages) return;
+            sylListState.page = d.page + 1;
+            render().catch(function (e) { toast(e.message, 'err'); });
+        });
+    }
+
+    async function openSyllabusCreate(preselectCategoryId) {
+        var cats = (sylListCache && sylListCache.categories) || null;
+        if (!cats) {
+            var metaRes = await api('/syllabi?page=1&page_size=1');
+            sylListCache = metaRes.data;
+            cats = sylListCache.categories || [];
+        }
+        var byVendor = {};
+        cats.forEach(function (c) {
+            var key = c.vendor_name || '其他';
+            (byVendor[key] = byVendor[key] || []).push(c);
+        });
+        var options = Object.keys(byVendor).map(function (vendor) {
+            return '<optgroup label="' + esc(vendor) + '">' + byVendor[vendor].map(function (c) {
+                var label = c.cert_name + (c.has_syllabus ? '（已有大纲，可新建版本）' : '');
+                return '<option value="' + c.id + '" data-code="' + esc(c.exam_code || '') + '"' +
+                    (preselectCategoryId === c.id ? ' selected' : '') + '>' + esc(label) + '</option>';
+            }).join('') + '</optgroup>';
+        }).join('');
+        openModal('新建考试大纲草稿',
+            '<form id="syl-create-form">' +
+                '<label for="syl-create-cat">认证分类</label>' +
+                '<select id="syl-create-cat" required><option value="">请选择认证项目</option>' + options + '</select>' +
+                '<div class="form-grid">' +
+                    '<div><label for="syl-create-code">考试代码</label><input type="text" id="syl-create-code" maxlength="48" placeholder="如 H12-811"></div>' +
+                    '<div><label for="syl-create-version">大纲版本号</label><input type="text" id="syl-create-version" maxlength="24" placeholder="如 V2.0" required></div>' +
+                '</div>' +
+                '<span class="field-tip">新建后为「草稿」状态，可录入知识域 / 知识点、关联题库，通过发布校验后发布。</span>' +
+                '<div class="btn-row" style="margin-top:16px">' +
+                    '<button type="submit" class="btn">创建草稿</button>' +
+                    '<button type="button" class="btn btn-ghost" data-close>取消</button>' +
+                '</div>' +
+            '</form>');
+        var catSel = document.getElementById('syl-create-cat');
+        var codeInput = document.getElementById('syl-create-code');
+        function fillCode() {
+            var opt = catSel.options[catSel.selectedIndex];
+            if (opt && opt.getAttribute('data-code')) codeInput.value = opt.getAttribute('data-code');
+        }
+        catSel.addEventListener('change', fillCode);
+        if (preselectCategoryId) fillCode();
+        document.getElementById('syl-create-form').addEventListener('submit', async function (e) {
+            e.preventDefault();
+            var btn = e.target.querySelector('button[type=submit]');
+            btn.disabled = true;
+            try {
+                var out = await api('/syllabi', jsonBody({
+                    category_id: Number(catSel.value || 0),
+                    exam_code: codeInput.value.trim(),
+                    version: document.getElementById('syl-create-version').value.trim()
+                }));
+                toast(out.message, 'ok');
+                closeModal();
+                location.hash = 'syllabus/' + out.data.id;
+            } catch (err) {
+                toast(err.message, 'err');
+                btn.disabled = false;
+            }
+        });
+    }
+
+    function resetSylState(detail, gaps) {
+        sylState = {
+            detail: detail,
+            domains: (detail.domains || []).map(function (dom) {
+                return {
+                    id: dom.id || 0, code: dom.code || '', name: dom.name || '', weight: dom.weight,
+                    nodes: (dom.nodes || []).map(function (n) {
+                        return {
+                            id: n.id || 0, code: n.code || '', name: n.name || '', points: n.points || '',
+                            quota: n.quota, question_count: n.question_count || 0,
+                            single_count: n.single_count || 0, multiple_count: n.multiple_count || 0
+                        };
+                    })
+                };
+            }),
+            gaps: gaps || { items: [], total_gap: 0 }
+        };
+    }
+
+    function sylCheckHtml(checks) {
+        return (checks || []).map(function (c) {
+            var cls = c.ok ? 'is-ok' : (c.level === 'hard' ? 'is-bad' : 'is-warn');
+            return '<div class="syl-check ' + cls + '">' +
+                '<div class="syl-check-head"><span class="syl-check-mark">' + (c.ok ? '✓' : '✕') + '</span>' +
+                '<span>' + esc(c.label || c.key) + '</span>' +
+                '<span class="syl-level-tag' + (c.level === 'hard' ? ' is-hard' : '') + '">' +
+                    (c.level === 'hard' ? '硬校验' : '软校验') + '</span></div>' +
+                '<div class="syl-check-msg">' + esc(c.message || '') + '</div></div>';
+        }).join('');
+    }
+
+    function updateSylTotals() {
+        if (!sylState) return;
+        var weightSum = 0, quotaSum = 0;
+        sylState.domains.forEach(function (dom, di) {
+            weightSum += Number(dom.weight) || 0;
+            var dq = 0;
+            (dom.nodes || []).forEach(function (n) { dq += Number(n.quota) || 0; });
+            quotaSum += dq;
+            var qEl = view.querySelector('[data-syl-domain-quota="' + di + '"]');
+            if (qEl) qEl.textContent = String(dq);
+        });
+        var wEl = document.getElementById('syl-weight-sum');
+        if (wEl) {
+            var okWeight = Math.abs(weightSum - 100) <= 0.01;
+            wEl.textContent = '权重合计 ' + fmtNum(weightSum) + '%' + (okWeight ? '' : '（需等于 100%）');
+            wEl.className = 'syl-weight-sum ' + (okWeight ? 'is-ok' : 'is-bad');
+        }
+        var qSumEl = document.getElementById('syl-quota-sum');
+        if (qSumEl) {
+            var totalInput = document.getElementById('syl-f-total');
+            var total = totalInput ? (Number(totalInput.value) || 0) : (Number(sylState.detail.total_questions) || 0);
+            var okQuota = total > 0 && quotaSum === total;
+            qSumEl.textContent = '节点配额合计 ' + quotaSum + ' 题' + (okQuota ? '（与总题数一致）' : '（与总题数 ' + total + ' 不一致）');
+            qSumEl.className = okQuota ? 'muted syl-quota-sum' : 'syl-quota-sum syl-warn-text';
+        }
+    }
+
+    function renderDomainsEditor() {
+        var box = document.getElementById('syl-domains');
+        if (!box || !sylState) return;
+        var editable = !!sylState.detail.can_edit;
+        var dis = editable ? '' : ' disabled';
+        if (!sylState.domains.length) {
+            box.innerHTML = '<div class="empty">还没有知识域' + (editable ? '，点击下方「添加知识域」开始录入。' : '。') + '</div>';
+        } else {
+            box.innerHTML = sylState.domains.map(function (dom, di) {
+                var nodes = dom.nodes || [];
+                var bound = nodes.reduce(function (sum, n) { return sum + (Number(n.question_count) || 0); }, 0);
+                var rows = nodes.map(function (n, ni) {
+                    var code = 'D' + (di + 1) + '-' + pad2(ni + 1);
+                    var boundInfo = n.id
+                        ? '<b>' + (n.question_count || 0) + '</b><div class="muted">单 ' + (n.single_count || 0) + ' · 多 ' + (n.multiple_count || 0) + '</div>'
+                        : '<span class="muted">新</span>';
+                    var pickBtn = (n.id && sylState.detail.status !== 'retired')
+                        ? '<button type="button" class="btn btn-ghost btn-sm" data-syl-node-pick="' + n.id + '">挂题</button>' : '';
+                    var quotaVal = (n.quota === null || n.quota === undefined) ? 0 : n.quota;
+                    return '<tr>' +
+                        '<td class="syl-code">' + code + '</td>' +
+                        '<td><input type="text" data-syl-field="n-name" data-d="' + di + '" data-n="' + ni +
+                            '" value="' + esc(n.name || '') + '" placeholder="知识点名称"' + dis + '></td>' +
+                        '<td><textarea rows="2" data-syl-field="n-points" data-d="' + di + '" data-n="' + ni +
+                            '" placeholder="考核要点，每行一条"' + dis + '>' + esc(n.points || '') + '</textarea></td>' +
+                        '<td class="syl-num"><input type="number" min="0" step="1" data-syl-field="n-quota" data-d="' + di +
+                            '" data-n="' + ni + '" value="' + esc(quotaVal) + '"' + dis + '></td>' +
+                        '<td class="syl-num">' + boundInfo + '</td>' +
+                        '<td><div class="row-actions">' + pickBtn +
+                            (editable ? '<button type="button" class="btn btn-danger-ghost btn-sm" data-syl-del-node="' + di + ':' + ni + '">删除</button>' : '') +
+                        '</div></td></tr>';
+                }).join('');
+                var weightVal = (dom.weight === null || dom.weight === undefined) ? 0 : dom.weight;
+                return '<div class="syl-domain">' +
+                    '<div class="syl-domain-head">' +
+                        '<span class="syl-code syl-code-d">D' + (di + 1) + '</span>' +
+                        '<input type="text" class="syl-domain-name" data-syl-field="d-name" data-d="' + di +
+                            '" value="' + esc(dom.name || '') + '" placeholder="知识域名称"' + dis + '>' +
+                        '<label class="syl-inline">权重 <input type="number" class="syl-w-input" min="0" max="100" step="0.01" data-syl-field="d-weight" data-d="' + di +
+                            '" value="' + esc(weightVal) + '"' + dis + '>%</label>' +
+                        '<span class="syl-inline muted">配额 <b data-syl-domain-quota="' + di + '">0</b> 题 · 已挂 ' + bound + ' 题</span>' +
+                        (editable
+                            ? '<button type="button" class="btn btn-danger-ghost btn-sm" data-syl-del-domain="' + di + '">删除域</button>'
+                            : '<span class="syl-code">' + esc(dom.code || '') + '</span>') +
+                    '</div>' +
+                    '<table class="syl-node-table"><thead><tr>' +
+                        '<th style="width:76px">编码</th><th style="width:24%">知识点名称</th><th>考核要点</th>' +
+                        '<th style="width:88px">配额</th><th style="width:96px">已挂</th><th style="width:132px">操作</th>' +
+                    '</tr></thead><tbody>' +
+                    (rows || '<tr><td colspan="6" class="empty">该知识域还没有知识点</td></tr>') +
+                    '</tbody></table>' +
+                    '<div class="syl-domain-foot">' +
+                        (editable ? '<button type="button" class="btn btn-ghost btn-sm" data-syl-add-node="' + di + '">＋ 添加知识点</button>' : '') +
+                    '</div>' +
+                '</div>';
+            }).join('');
+        }
+        var addDomainBtn = document.getElementById('syl-add-domain');
+        if (addDomainBtn) addDomainBtn.hidden = !editable;
+        updateSylTotals();
+    }
+
+    function onDomainsInput(e) {
+        var el = e.target;
+        var field = el.getAttribute && el.getAttribute('data-syl-field');
+        if (!field || !sylState) return;
+        var di = Number(el.getAttribute('data-d'));
+        var dom = sylState.domains[di];
+        if (!dom) return;
+        if (field === 'd-name') { dom.name = el.value; return; }
+        if (field === 'd-weight') { dom.weight = el.value; updateSylTotals(); return; }
+        var ni = Number(el.getAttribute('data-n'));
+        var node = dom.nodes[ni];
+        if (!node) return;
+        if (field === 'n-name') node.name = el.value;
+        else if (field === 'n-points') node.points = el.value;
+        else if (field === 'n-quota') { node.quota = el.value; updateSylTotals(); }
+    }
+
+    function onDomainsClick(e) {
+        if (!sylState) return;
+        var addNode = e.target.closest('[data-syl-add-node]');
+        if (addNode) {
+            var di = Number(addNode.getAttribute('data-syl-add-node'));
+            if (sylState.domains[di]) {
+                sylState.domains[di].nodes.push({ id: 0, code: '', name: '', points: '', quota: 0, question_count: 0, single_count: 0, multiple_count: 0 });
+                renderDomainsEditor();
+            }
+            return;
+        }
+        var delNode = e.target.closest('[data-syl-del-node]');
+        if (delNode) {
+            var parts = delNode.getAttribute('data-syl-del-node').split(':');
+            var di2 = Number(parts[0]), ni = Number(parts[1]);
+            var dom = sylState.domains[di2];
+            if (!dom || !dom.nodes[ni]) return;
+            var node = dom.nodes[ni];
+            if (node.question_count > 0 &&
+                !confirm('知识点「' + (node.name || '未命名') + '」已挂载 ' + node.question_count + ' 道题，删除后这些题目会变为未挂载。确认删除？')) return;
+            dom.nodes.splice(ni, 1);
+            renderDomainsEditor();
+            return;
+        }
+        var delDom = e.target.closest('[data-syl-del-domain]');
+        if (delDom) {
+            var di3 = Number(delDom.getAttribute('data-syl-del-domain'));
+            var target = sylState.domains[di3];
+            if (!target) return;
+            var bound = (target.nodes || []).reduce(function (sum, n) { return sum + (Number(n.question_count) || 0); }, 0);
+            var tip = '确认删除知识域「' + (target.name || '未命名') + '」及其 ' + (target.nodes || []).length + ' 个知识点？' +
+                (bound > 0 ? '该域下已挂载 ' + bound + ' 道题，删除后会变为未挂载。' : '');
+            if (!confirm(tip)) return;
+            sylState.domains.splice(di3, 1);
+            renderDomainsEditor();
+            return;
+        }
+        var pick = e.target.closest('[data-syl-node-pick]');
+        if (pick) {
+            openBindPicker(Number(pick.getAttribute('data-syl-node-pick'))).catch(function (err) { toast(err.message, 'err'); });
+        }
+    }
+
+    function renderGapsBody() {
+        var body = document.getElementById('syl-gaps-body');
+        if (!body || !sylState) return;
+        var onlyEl = document.getElementById('syl-gaps-only');
+        var showAll = onlyEl && !onlyEl.checked;
+        var linked = (sylState.detail.banks || [])[0] || null;
+        var canPick = sylState.detail.status !== 'retired';
+        var items = (sylState.gaps.items || []).filter(function (it) {
+            return showAll || it.gap > 0 || it.over_quota;
+        });
+        body.innerHTML = items.map(function (it) {
+            var gapText = it.gap > 0 ? '<span class="syl-gap-text">' + esc(it.gap) + '</span>' : '0';
+            var action = '';
+            if (canPick) {
+                action = linked
+                    ? '<button type="button" class="btn btn-ghost btn-sm" data-syl-pick-node="' + it.node_id + '">挂题</button>'
+                    : '<span class="muted">先关联题库</span>';
+            }
+            var firstPoint = it.points ? String(it.points).split('\n')[0].slice(0, 90) : '';
+            return '<tr>' +
+                '<td>' + esc(it.domain_code) + ' · ' + esc(it.domain_name) + '</td>' +
+                '<td><b>' + esc(it.node_code) + '</b> ' + esc(it.node_name) +
+                    (firstPoint ? '<div class="muted syl-points-hint">' + esc(firstPoint) + '</div>' : '') + '</td>' +
+                '<td>' + esc(it.quota) + '</td>' +
+                '<td>' + esc(it.bound) + (it.over_quota ? ' <span class="syl-over-text">超配</span>' : '') + '</td>' +
+                '<td>' + gapText + '</td>' +
+                '<td>' + (it.suggested ? esc(it.suggested) : '<span class="muted">—</span>') + '</td>' +
+                '<td>' + action + '</td></tr>';
+        }).join('') || '<tr><td colspan="7" class="empty">所有知识点配额都已满足，没有缺口</td></tr>';
+    }
+
+    async function renderSyllabusDetail(id, keepScroll) {
+        var scrollTop = keepScroll ? window.scrollY : 0;
+        var results = await Promise.all([
+            api('/syllabi/' + encodeURIComponent(id)),
+            api('/syllabi/' + encodeURIComponent(id) + '/gaps')
+        ]);
+        var d = results[0].data.syllabus;
+        var g = results[1].data;
+        resetSylState(d, g);
+        var editable = !!d.can_edit;
+        var dis = editable ? '' : ' disabled';
+        var status = d.status || 'draft';
+        var hardFailed = d.hard_failed || [];
+        var softFailed = d.soft_failed || [];
+        var linkedBanks = d.banks || [];
+
+        var metaParts = [esc(d.path_slug || ''), esc(d.vendor_name || ''),
+            d.exam_code ? ('考试代码 ' + esc(d.exam_code)) : '未填考试代码', sylPill(status)];
+        if (d.effective_from || d.effective_to) {
+            metaParts.push('有效期 ' + esc(d.effective_from || '?') + ' ~ ' + esc(d.effective_to || '长期'));
+        }
+        var meta = metaParts.join(' <span class="syl-dot">·</span> ');
+
+        var actions = [];
+        if (editable) {
+            actions.push('<button type="button" class="btn" id="syl-save-btn">保存草稿</button>');
+            actions.push('<button type="button" class="btn" id="syl-publish-btn"' +
+                (d.publish_ok ? '' : ' disabled title="请先通过全部硬校验"') + '>发布为现行版本</button>');
+        }
+        if (status === 'published') {
+            actions.push('<button type="button" class="btn btn-danger-ghost" id="syl-retire-btn">下线</button>');
+        }
+        actions.push('<button type="button" class="btn btn-ghost" id="syl-clone-btn">克隆为新版本</button>');
+
+        var banners = '';
+        if (status === 'published') {
+            banners += '<div class="notice">当前为<b>已发布</b>版本，结构与信息已锁定；需要调整请「克隆为新版本」，新版本发布后本版本会自动下线（历史版本仍可查阅）。</div>';
+        } else if (status === 'retired') {
+            banners += '<div class="notice">历史版本已下线，仅供查阅；如需继续使用请「克隆为新版本」。</div>';
+        }
+        if (hardFailed.length) {
+            banners += '<div class="notice is-danger"><b>发布校验未通过：</b>' + hardFailed.map(function (c) {
+                return '<div>• ' + esc(c.label || c.key) + '：' + esc(c.message || '') + '</div>';
+            }).join('') + '</div>';
+        } else if (softFailed.length) {
+            banners += '<div class="notice"><b>软校验提示（不阻断发布）：</b>' + softFailed.map(function (c) {
+                return '<div>• ' + esc(c.label || c.key) + '：' + esc(c.message || '') + '</div>';
+            }).join('') + '</div>';
+        }
+
+        var checksCard = '<div class="card"><h2>发布校验</h2>' +
+            '<div class="syl-checks">' + sylCheckHtml(d.checks) + '</div></div>';
+
+        var levelOpts = [['A', 'A · 官方大纲'], ['B', 'B · 官方条目整理'], ['C', 'C · 站内整理']].map(function (it) {
+            return '<option value="' + it[0] + '"' + ((d.source_level || 'B') === it[0] ? ' selected' : '') + '>' + it[1] + '</option>';
+        }).join('');
+        var basicCard = '<div class="card"><h2>大纲信息</h2>' +
+            '<div class="form-grid">' +
+                '<div><label for="syl-f-code">考试代码</label><input type="text" id="syl-f-code" maxlength="48" value="' + esc(d.exam_code || '') + '"' + dis + '></div>' +
+                '<div><label for="syl-f-version">版本号</label><input type="text" id="syl-f-version" maxlength="24" value="' + esc(d.version || '') + '"' + dis + '></div>' +
+                '<div><label for="syl-f-level">来源等级</label><select id="syl-f-level"' + dis + '>' + levelOpts + '</select></div>' +
+                '<div><label for="syl-f-checked">核对日期</label><input type="date" id="syl-f-checked" value="' + esc(d.checked_at || '') + '"' + dis + '></div>' +
+                '<div><label for="syl-f-from">生效日期</label><input type="date" id="syl-f-from" value="' + esc(d.effective_from || '') + '"' + dis + '>' +
+                    '<span class="field-tip">留空则发布时自动填当天</span></div>' +
+                '<div><label for="syl-f-checkedby">核对人</label><input type="text" id="syl-f-checkedby" maxlength="64" value="' + esc(d.checked_by || '') + '"' + dis + '></div>' +
+                '<div><label for="syl-f-duration">考试时长（分钟）</label><input type="number" id="syl-f-duration" min="0" max="1440" value="' + esc(d.duration_minutes || 0) + '"' + dis + '></div>' +
+                '<div><label for="syl-f-total">总题数</label><input type="number" id="syl-f-total" min="0" max="65535" value="' + esc(d.total_questions || 0) + '"' + dis + '></div>' +
+                '<div><label for="syl-f-single">单选题数</label><input type="number" id="syl-f-single" min="0" max="65535" value="' + esc(d.single_count || 0) + '"' + dis + '></div>' +
+                '<div><label for="syl-f-multiple">多选题数</label><input type="number" id="syl-f-multiple" min="0" max="65535" value="' + esc(d.multiple_count || 0) + '"' + dis + '></div>' +
+                '<div><label for="syl-f-pass">及格分</label><input type="number" id="syl-f-pass" min="0" step="0.01" value="' + esc(d.pass_score || 0) + '"' + dis + '>' +
+                    '<span class="field-tip">站内满分 = 总题数（答对 1 题得 1 分）</span></div>' +
+                '<div><label for="syl-f-total-score">站内满分</label><input type="text" id="syl-f-total-score" class="is-locked" value="' + esc(fmtNum(d.total_score)) + '" disabled></div>' +
+            '</div>' +
+            '<label for="syl-f-url">来源链接</label><input type="text" id="syl-f-url" maxlength="500" value="' + esc(d.source_url || '') + '"' + dis + '>' +
+            '<label for="syl-f-notes">备注</label><textarea id="syl-f-notes" rows="2" maxlength="500"' + dis + '>' + esc(d.notes || '') + '</textarea>' +
+            (editable ? '' : '<p class="field-tip">当前状态不可编辑，请克隆为新版本后修改。</p>') +
+            '</div>';
+
+        var domainsCard = '<div class="card"><h2>知识域与知识点 ' +
+                '<span class="syl-weight-sum" id="syl-weight-sum"></span>' +
+                '<span class="syl-quota-sum" id="syl-quota-sum"></span></h2>' +
+            '<div id="syl-domains"></div>' +
+            '<div class="btn-row" style="margin-top:4px">' +
+                (editable ? '<button type="button" class="btn btn-ghost" id="syl-add-domain">＋ 添加知识域</button>' : '') +
+            '</div></div>';
+
+        var bankRows = linkedBanks.map(function (b) {
+            return '<tr>' +
+                '<td><b>' + esc(b.name || '') + '</b><div class="muted">/' + esc(b.slug || '') + '</div></td>' +
+                '<td>' + sylPill(b.status) + '</td>' +
+                '<td>' + esc(b.active_count || 0) + ' 题<div class="muted">每卷 ' + esc(b.total_questions || 0) + ' 题</div></td>' +
+                '<td>' + esc(b.bound_count || 0) + ' 题</td>' +
+                '<td><div class="row-actions">' +
+                    (status !== 'retired' ? '<button type="button" class="btn btn-ghost btn-sm" data-syl-pick-bank="' + b.id + '">管理挂题</button>' : '') +
+                '</div></td></tr>';
+        }).join('');
+        var avail = d.available_banks || [];
+        var bankAdd = '';
+        if (status !== 'retired') {
+            if (avail.length) {
+                bankAdd = '<div class="syl-bank-add">' +
+                    '<select id="syl-bank-add"><option value="">选择当前认证下的题库…</option>' +
+                    avail.map(function (b) {
+                        return '<option value="' + b.id + '">' + esc(b.name) + '（' + esc(b.active_count) + ' 题 · ' +
+                            (b.status === 'published' ? '已发布' : '草稿') + '）</option>';
+                    }).join('') + '</select>' +
+                    '<button type="button" class="btn btn-ghost" id="syl-bank-bind">关联到当前大纲</button>' +
+                    '<span class="field-tip" style="margin:0">只能关联当前认证下的题库；同认证可改挂版本，跨认证会被拒绝。</span>' +
+                    '</div>';
+            } else {
+                bankAdd = '<p class="field-tip">当前认证下没有可关联的其他题库；请先在「模拟题库」中为该认证创建题库。</p>';
+            }
+        }
+        var unbound = Number(d.unbound_questions || 0);
+        var banksCard = '<div class="card"><h2>关联题库</h2>' +
+            (unbound > 0 ? '<div class="notice">关联题库中还有 <b>' + unbound + '</b> 道题未挂载到知识点，可点击题库行的「管理挂题」批量挂载。</div>' : '') +
+            '<table class="pb-table syl-table" id="syl-bank-table"><thead><tr><th>题库</th><th>状态</th><th>题库题量</th><th>已挂载</th><th>操作</th></tr></thead><tbody>' +
+            (bankRows || '<tr><td colspan="5" class="empty">尚未关联题库；发布前至少需要 1 套已发布题库</td></tr>') +
+            '</tbody></table>' + bankAdd + '</div>';
+
+        var gapsCard = '<div class="card"><h2>缺口明细 <span class="muted syl-card-sub">合计缺口 ' + esc(g.total_gap || 0) + ' 题</span></h2>' +
+            '<div class="pb-toolbar">' +
+                '<label class="syl-check-label"><input type="checkbox" id="syl-gaps-only" checked> 只看有缺口 / 超配的知识点</label>' +
+                '<span class="muted">按大纲顺序列出各知识点的配额、已挂题数与建议补题题型</span>' +
+            '</div>' +
+            '<div id="syl-gaps-table" style="overflow:auto"><table class="pb-table syl-table"><thead><tr>' +
+                '<th>知识域</th><th>知识点</th><th>配额</th><th>已挂</th><th>缺口</th><th>建议题型</th><th>操作</th>' +
+            '</tr></thead><tbody id="syl-gaps-body"></tbody></table></div></div>';
+
+        view.innerHTML = '<div class="syl-back"><a class="btn btn-ghost btn-sm" href="#syllabus">← 返回大纲列表</a></div>' +
+            '<div class="card"><div class="pb-detail-head">' +
+                '<div><h2>' + esc(d.cert_name || '') + ' · ' + esc(d.version || '') + '</h2>' +
+                '<p class="syl-head-meta">' + meta + '</p>' +
+                '<p class="muted syl-head-updated">更新于 ' + esc(String(d.updated_at || '').slice(0, 19)) +
+                    (d.created_by ? ' · 创建人 ' + esc(d.created_by) : '') + '</p></div>' +
+                '<div class="btn-row">' + actions.join('') + '</div>' +
+            '</div></div>' +
+            banners + checksCard + basicCard + domainsCard + banksCard + gapsCard;
+
+        // ---- 事件绑定 ----
+        var saveBtn = document.getElementById('syl-save-btn');
+        if (saveBtn) {
+            saveBtn.addEventListener('click', function () {
+                saveSyllabusDraft().catch(function (err) { toast(err.message, 'err'); });
+            });
+            document.getElementById('syl-publish-btn').addEventListener('click', function () {
+                publishSyllabusDraft().catch(function (err) { toast(err.message, 'err'); });
+            });
+        }
+        var retireBtn = document.getElementById('syl-retire-btn');
+        if (retireBtn) retireBtn.addEventListener('click', function () {
+            retireSyllabus().catch(function (err) { toast(err.message, 'err'); });
+        });
+        document.getElementById('syl-clone-btn').addEventListener('click', openCloneModal);
+
+        var totalInput = document.getElementById('syl-f-total');
+        if (totalInput) {
+            totalInput.addEventListener('input', function () {
+                var ts = document.getElementById('syl-f-total-score');
+                if (ts) ts.value = fmtNum(totalInput.value);
+                updateSylTotals();
+            });
+        }
+
+        var domainsEl = document.getElementById('syl-domains');
+        domainsEl.addEventListener('input', onDomainsInput);
+        domainsEl.addEventListener('click', onDomainsClick);
+        var addDomainBtn = document.getElementById('syl-add-domain');
+        if (addDomainBtn) {
+            addDomainBtn.addEventListener('click', function () {
+                sylState.domains.push({
+                    id: 0, code: '', name: '', weight: 0,
+                    nodes: [{ id: 0, code: '', name: '', points: '', quota: 0, question_count: 0, single_count: 0, multiple_count: 0 }]
+                });
+                renderDomainsEditor();
+            });
+        }
+
+        var bankTable = document.getElementById('syl-bank-table');
+        if (bankTable) {
+            bankTable.addEventListener('click', function (e) {
+                var btn = e.target.closest('[data-syl-pick-bank]');
+                if (!btn) return;
+                openBindPicker(0, Number(btn.getAttribute('data-syl-pick-bank'))).catch(function (err) { toast(err.message, 'err'); });
+            });
+        }
+        var bankBindBtn = document.getElementById('syl-bank-bind');
+        if (bankBindBtn) {
+            bankBindBtn.addEventListener('click', async function () {
+                var sel = document.getElementById('syl-bank-add');
+                var bankId = Number(sel && sel.value || 0);
+                if (!bankId) { toast('请先选择要关联的题库', 'err'); return; }
+                bankBindBtn.disabled = true;
+                try {
+                    var out = await api('/syllabi/' + d.id + '/bind', jsonBody({ bank_id: bankId }));
+                    toast(out.message, 'ok');
+                    sylKeepScroll = true;
+                    await render();
+                } catch (err) {
+                    toast(err.message, 'err');
+                    bankBindBtn.disabled = false;
+                }
+            });
+        }
+
+        document.getElementById('syl-gaps-only').addEventListener('change', renderGapsBody);
+        document.getElementById('syl-gaps-table').addEventListener('click', function (e) {
+            var pick = e.target.closest('[data-syl-pick-node]');
+            if (!pick) return;
+            openBindPicker(Number(pick.getAttribute('data-syl-pick-node'))).catch(function (err) { toast(err.message, 'err'); });
+        });
+
+        renderDomainsEditor();
+        renderGapsBody();
+        if (keepScroll) window.scrollTo(0, scrollTop);
+        else window.scrollTo(0, 0);
+    }
+
+    async function saveSyllabusDraft() {
+        if (!sylState) return;
+        var d = sylState.detail;
+        if (!d.can_edit) { toast('当前状态不可编辑，请先克隆为新版本', 'err'); return; }
+        for (var di = 0; di < sylState.domains.length; di++) {
+            var dom = sylState.domains[di];
+            if (!String(dom.name || '').trim()) { toast('第 ' + (di + 1) + ' 个知识域缺少名称', 'err'); return; }
+            for (var ni = 0; ni < (dom.nodes || []).length; ni++) {
+                if (!String(dom.nodes[ni].name || '').trim()) {
+                    toast('知识域「' + dom.name + '」第 ' + (ni + 1) + ' 个知识点缺少名称', 'err');
+                    return;
+                }
+            }
+        }
+        var payload = {
+            exam_code: sylVal('syl-f-code'),
+            version: sylVal('syl-f-version'),
+            effective_from: sylVal('syl-f-from'),
+            duration_minutes: sylNum('syl-f-duration'),
+            total_questions: sylNum('syl-f-total'),
+            single_count: sylNum('syl-f-single'),
+            multiple_count: sylNum('syl-f-multiple'),
+            pass_score: sylNum('syl-f-pass'),
+            source_level: sylVal('syl-f-level') || 'B',
+            source_url: sylVal('syl-f-url'),
+            checked_at: sylVal('syl-f-checked'),
+            checked_by: sylVal('syl-f-checkedby'),
+            notes: sylVal('syl-f-notes'),
+            domains: sylState.domains.map(function (dom) {
+                return {
+                    id: dom.id || 0,
+                    name: String(dom.name || '').trim(),
+                    weight: Number(dom.weight) || 0,
+                    nodes: (dom.nodes || []).map(function (n) {
+                        return {
+                            id: n.id || 0,
+                            name: String(n.name || '').trim(),
+                            points: String(n.points || ''),
+                            quota: Math.round(Number(n.quota) || 0)
+                        };
+                    })
+                };
+            })
+        };
+        var btn = document.getElementById('syl-save-btn');
+        if (btn) btn.disabled = true;
+        try {
+            var out = await api('/syllabi/' + d.id, jsonBody(payload));
+            toast(out.message, 'ok');
+            sylKeepScroll = true;
+            await render();
+        } catch (err) {
+            toast(err.message, 'err');
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    async function publishSyllabusDraft() {
+        if (!sylState) return;
+        var d = sylState.detail;
+        if (!confirm('发布后「' + d.version + '」将成为现行大纲，该认证下其他已发布版本会自动下线。确认发布？')) return;
+        try {
+            var out = await api('/syllabi/' + d.id + '/publish', { method: 'POST' });
+            toast(out.message, 'ok');
+            sylKeepScroll = true;
+            await render();
+        } catch (err) {
+            toast(err.message, 'err');
+            sylKeepScroll = true;
+            await render().catch(function () {});
+        }
+    }
+
+    async function retireSyllabus() {
+        if (!sylState) return;
+        var d = sylState.detail;
+        if (!confirm('下线后认证页将回退到认证介绍里的考试方向，本版本变为历史版本（仍可查阅但不可编辑）。确认下线「' + d.version + '」？')) return;
+        try {
+            var out = await api('/syllabi/' + d.id + '/retire', { method: 'POST' });
+            toast(out.message, 'ok');
+            sylKeepScroll = true;
+            await render();
+        } catch (err) { toast(err.message, 'err'); }
+    }
+
+    function openCloneModal() {
+        if (!sylState) return;
+        var d = sylState.detail;
+        openModal('克隆为新版本',
+            '<form id="syl-clone-form">' +
+                '<label for="syl-clone-version">新版本号</label>' +
+                '<input type="text" id="syl-clone-version" maxlength="24" value="' + esc(nextVersion(d.version)) + '" required>' +
+                '<span class="field-tip">将复制当前大纲的全部知识域、知识点配额，并继承关联题库，生成一个新的「草稿」；当前版本状态不变。</span>' +
+                '<div class="btn-row" style="margin-top:16px">' +
+                    '<button type="submit" class="btn">创建草稿</button>' +
+                    '<button type="button" class="btn btn-ghost" data-close>取消</button>' +
+                '</div>' +
+            '</form>');
+        document.getElementById('syl-clone-form').addEventListener('submit', async function (e) {
+            e.preventDefault();
+            var version = document.getElementById('syl-clone-version').value.trim();
+            try {
+                var out = await api('/syllabi/' + d.id + '/clone', jsonBody({ version: version }));
+                toast(out.message, 'ok');
+                closeModal();
+                if (location.hash === '#syllabus/' + out.data.id) await render();
+                else location.hash = 'syllabus/' + out.data.id;
+            } catch (err) { toast(err.message, 'err'); }
+        });
+    }
+
+    async function openBindPicker(nodeId, bankId) {
+        if (!sylState) return;
+        var d = sylState.detail;
+        var banks = d.banks || [];
+        if (!banks.length) { toast('请先在本页「关联题库」中关联一套题库', 'err'); return; }
+        var bank = null;
+        if (bankId) bank = banks.filter(function (b) { return Number(b.id) === Number(bankId); })[0];
+        bank = bank || banks[0];
+        var nodeIndex = {};
+        var groupsHtml = (d.domains || []).map(function (dom) {
+            var opts = (dom.nodes || []).map(function (n) {
+                nodeIndex[n.id] = (n.code || '') + ' ' + (n.name || '');
+                return '<option value="' + n.id + '"' + (Number(nodeId) === Number(n.id) ? ' selected' : '') + '>' +
+                    esc((n.code || '') + ' ' + (n.name || '')) + '</option>';
+            }).join('');
+            return opts ? '<optgroup label="' + esc((dom.code || '') + ' · ' + (dom.name || '')) + '">' + opts + '</optgroup>' : '';
+        }).join('');
+        openModal('题目挂载 · ' + (bank.name || ''),
+            '<div class="syl-pick-head">' +
+                '<div><label for="syl-pick-node">目标知识点</label><select id="syl-pick-node">' +
+                    '<option value="0">— 不挂载（仅解绑）—</option>' + groupsHtml + '</select></div>' +
+                '<div><label for="syl-pick-filter">显示范围</label><select id="syl-pick-filter">' +
+                    '<option value="all">全部题目</option><option value="unbound">仅未挂载</option>' +
+                    '<option value="node">仅当前知识点</option><option value="other">不在当前知识点</option>' +
+                '</select></div>' +
+            '</div>' +
+            '<div class="syl-pick-tools">' +
+                '<label class="syl-check-label"><input type="checkbox" id="syl-pick-all"> 全选当前可见</label>' +
+                '<span class="muted" id="syl-pick-count"></span>' +
+            '</div>' +
+            '<div id="syl-pick-list" class="syl-pick-list"><div class="loading">正在加载题目…</div></div>' +
+            '<div class="btn-row" style="margin-top:14px">' +
+                '<button type="button" class="btn" id="syl-pick-bind">挂载所选到当前知识点</button>' +
+                '<button type="button" class="btn btn-danger-ghost" id="syl-pick-unbind">解绑所选</button>' +
+                '<button type="button" class="btn btn-ghost" data-close>关闭</button>' +
+            '</div>' +
+            '<p class="field-tip">挂载后题目归属所选知识点；把题目从原知识点改挂到新知识点会直接移动。题库题量较大时可用上方「显示范围」筛选。</p>');
+        var listEl = document.getElementById('syl-pick-list');
+        var nodeSel = document.getElementById('syl-pick-node');
+        var filterSel = document.getElementById('syl-pick-filter');
+        var allCb = document.getElementById('syl-pick-all');
+        sylPick = { syllabusId: d.id, bankId: bank.id, questions: [], selected: {}, nodeIndex: nodeIndex };
+
+        function visibleQuestions() {
+            var target = Number(nodeSel.value || 0);
+            var mode = filterSel.value;
+            return sylPick.questions.filter(function (q) {
+                var qn = Number(q.syllabus_node_id || 0);
+                if (mode === 'unbound' && qn !== 0) return false;
+                if (mode === 'node' && qn !== target) return false;
+                if (mode === 'other' && qn === target) return false;
+                return true;
+            });
+        }
+        function selectedIds() {
+            return Object.keys(sylPick.selected).filter(function (k) { return sylPick.selected[k]; })
+                .map(function (k) { return Number(k); });
+        }
+        function updatePickCount() {
+            var items = visibleQuestions();
+            var countEl = document.getElementById('syl-pick-count');
+            if (countEl) {
+                countEl.textContent = '题库共 ' + sylPick.questions.length + ' 题 · 当前显示 ' + items.length +
+                    ' 题 · 已选 ' + selectedIds().length + ' 题';
+            }
+            allCb.checked = items.length > 0 && items.every(function (q) { return !!sylPick.selected[q.id]; });
+        }
+        function renderPickList() {
+            var items = visibleQuestions();
+            listEl.innerHTML = items.map(function (q) {
+                var qn = Number(q.syllabus_node_id || 0);
+                var info = sylPick.nodeIndex[qn];
+                var nodeText = qn
+                    ? ('已挂 ' + esc(info || ('节点 #' + qn)))
+                    : '<span class="syl-warn-text">未挂载</span>';
+                return '<label class="syl-pick-row">' +
+                    '<input type="checkbox" class="syl-pick-cb" value="' + q.id + '"' + (sylPick.selected[q.id] ? ' checked' : '') + '>' +
+                    '<span class="syl-pick-id">#' + q.id + '</span>' +
+                    '<span class="bank-pill is-' + esc(q.type) + '">' + esc(qTypeLabel(q.type)) + '</span>' +
+                    '<span class="syl-pick-text">' + esc(String(q.question || '').replace(/\s+/g, ' ').slice(0, 110)) + '</span>' +
+                    '<span class="syl-pick-qnode">' + nodeText + '</span>' +
+                    '</label>';
+            }).join('') || '<div class="empty">没有符合当前筛选条件的题目</div>';
+            updatePickCount();
+        }
+
+        nodeSel.addEventListener('change', renderPickList);
+        filterSel.addEventListener('change', renderPickList);
+        allCb.addEventListener('change', function () {
+            visibleQuestions().forEach(function (q) { sylPick.selected[q.id] = allCb.checked; });
+            renderPickList();
+        });
+        listEl.addEventListener('change', function (e) {
+            if (!e.target.classList || !e.target.classList.contains('syl-pick-cb')) return;
+            sylPick.selected[e.target.value] = e.target.checked;
+            updatePickCount();
+        });
+        async function submitBind(targetNode, verb) {
+            var ids = selectedIds();
+            if (!ids.length) { toast('请先勾选要' + verb + '的题目', 'err'); return; }
+            if (verb === '挂载' && !targetNode) { toast('请选择要挂载到的知识点', 'err'); return; }
+            if (verb === '解绑' && !confirm('确认把所选 ' + ids.length + ' 道题从知识点解绑？题目仍保留在题库中。')) return;
+            try {
+                var out = await api('/syllabi/' + d.id + '/bind', jsonBody({ question_ids: ids, node_id: targetNode }));
+                toast(out.message, 'ok');
+                closeModal();
+                sylKeepScroll = true;
+                await render();
+            } catch (err) { toast(err.message, 'err'); }
+        }
+        document.getElementById('syl-pick-bind').addEventListener('click', function () {
+            submitBind(Number(nodeSel.value || 0), '挂载');
+        });
+        document.getElementById('syl-pick-unbind').addEventListener('click', function () {
+            submitBind(0, '解绑');
+        });
+
+        try {
+            var res = await api('/practice-banks/' + bank.id);
+            sylPick.questions = res.data.questions || [];
+        } catch (err) {
+            listEl.innerHTML = '<div class="empty">加载题目失败：' + esc(err.message) + '</div>';
+            return;
+        }
+        renderPickList();
+    }
+
     // ---------------------------------------------------------------- 调度
     // 串行渲染 + 导航代次：快速连点菜单时，先发出的请求即使晚回来，
     // 也不会把后点的页面覆盖掉（历史 bug：点「修改密码」偶尔停在概览）。
     var navSeq = 0;
     var renderQueue = Promise.resolve();
+
+    // ------------------------------------------------------------------ 首页广告位 v2.3
+    var bannerState = { page: 1, status: '', uploaded: '' };
+
+    async function renderBanners() {
+        var params = '?page=' + bannerState.page + '&page_size=10'
+            + (bannerState.status ? '&status=' + encodeURIComponent(bannerState.status) : '');
+        var data = (await api('/banners' + params)).data || {};
+        var items = data.items || [];
+        var rows = items.map(function (b) {
+            var status = b.status === 'enabled'
+                ? '<span class="tag-on">启用</span>' : '<span class="tag-off">停用</span>';
+            if (b.status === 'enabled' && b.active) status = '<span class="tag-on">投放中</span>';
+            var window = (b.valid_from ? esc(b.valid_from) : '立即')
+                + ' ~ ' + (b.valid_to ? esc(b.valid_to) : '长期');
+            return '<tr>'
+                + '<td>' + b.id + '</td>'
+                + '<td><b>' + esc(b.name) + '</b></td>'
+                + '<td><img src="' + esc(b.image_url) + '" alt="" class="banner-thumb" onerror="this.style.display=\'none\'"></td>'
+                + '<td>' + status + '</td>'
+                + '<td>' + b.priority + '</td>'
+                + '<td class="banner-window">' + window + '</td>'
+                + '<td class="table-ops">'
+                + '<button type="button" data-banner-edit="' + b.id + '">编辑</button>'
+                + '<button type="button" data-banner-toggle="' + b.id + '" data-status="' + esc(b.status) + '">'
+                + (b.status === 'enabled' ? '停用' : '启用') + '</button>'
+                + '<button type="button" class="danger" data-banner-delete="' + b.id + '">删除</button>'
+                + '</td></tr>';
+        }).join('');
+
+        view.innerHTML = '<div class="banner-toolbar">'
+            + '<span class="muted">共 ' + (data.total || 0) + ' 条广告；同一时段只展示优先级最高的一条，未投放时首页显示每日名言。</span>'
+            + '<button type="button" class="btn" id="banner-add">+ 新增广告</button></div>'
+            + '<div class="filter-bar"><label>状态 <select id="banner-status">'
+            + '<option value="">全部</option>'
+            + '<option value="enabled"' + (bannerState.status === 'enabled' ? ' selected' : '') + '>启用</option>'
+            + '<option value="disabled"' + (bannerState.status === 'disabled' ? ' selected' : '') + '>停用</option>'
+            + '</select></label></div>'
+            + '<div class="panel"><table class="admin-table"><thead><tr>'
+            + '<th>ID</th><th>名称</th><th>图片</th><th>状态</th><th>优先级</th><th>投放时间</th><th>操作</th>'
+            + '</tr></thead><tbody>' + (rows || '<tr><td colspan="7" class="empty">暂无广告，点击「新增广告」上传 Banner。</td></tr>') + '</tbody></table></div>'
+            + '<div class="pager"><button type="button" data-banner-page="' + Math.max(1, bannerState.page - 1) + '">上一页</button>'
+            + '<span>第 ' + bannerState.page + ' / ' + Math.max(1, data.pages || 1) + ' 页</span>'
+            + '<button type="button" data-banner-page="' + Math.min(data.pages || 1, bannerState.page + 1) + '">下一页</button></div>';
+
+        document.getElementById('banner-add').onclick = function () { openBannerEditor(null); };
+        document.getElementById('banner-status').onchange = function (e) {
+            bannerState.status = e.target.value; bannerState.page = 1; renderBanners();
+        };
+        Array.prototype.forEach.call(view.querySelectorAll('[data-banner-page]'), function (btn) {
+            btn.onclick = function () { bannerState.page = parseInt(btn.getAttribute('data-banner-page'), 10); renderBanners(); };
+        });
+        Array.prototype.forEach.call(view.querySelectorAll('[data-banner-edit]'), function (btn) {
+            btn.onclick = async function () {
+                var detail = (await api('/banners/' + btn.getAttribute('data-banner-edit'))).data;
+                openBannerEditor(detail);
+            };
+        });
+        Array.prototype.forEach.call(view.querySelectorAll('[data-banner-toggle]'), function (btn) {
+            btn.onclick = async function () {
+                try {
+                    await api('/banners/' + btn.getAttribute('data-banner-toggle') + '/toggle',
+                        jsonBody({ status: btn.getAttribute('data-status') }));
+                    toast('状态已更新'); renderBanners();
+                } catch (err) { toast(err.message, 'error'); }
+            };
+        });
+        Array.prototype.forEach.call(view.querySelectorAll('[data-banner-delete]'), function (btn) {
+            btn.onclick = async function () {
+                if (!confirm('确定删除这条广告？')) return;
+                try {
+                    await api('/banners/' + btn.getAttribute('data-banner-delete'), { method: 'DELETE' });
+                    toast('广告已删除'); renderBanners();
+                } catch (err) { toast(err.message, 'error'); }
+            };
+        });
+    }
+
+    function openBannerEditor(banner) {
+        var b = banner || {};
+        bannerState.uploaded = b.image_url || '';
+        openModal(banner ? '编辑广告 #' + b.id : '新增广告', ''
+            + '<div class="form-grid">'
+            + '<label>广告名称<input type="text" id="bf-name" maxlength="100" value="' + esc(b.name || '') + '" placeholder="仅后台识别，不展示在前台"></label>'
+            + '<label>优先级<input type="number" id="bf-priority" value="' + (b.priority || 0) + '"></label>'
+            + '</div>'
+            + '<label>广告图片（JPG / PNG / WebP，≤500KB，建议 1200×120）'
+            + '<input type="file" id="bf-file" accept="image/jpeg,image/png,image/webp"></label>'
+            + '<div id="bf-preview" class="banner-preview">'
+            + (b.image_url ? '<img src="' + esc(b.image_url) + '" alt="预览">' : '<span>尚未上传图片</span>') + '</div>'
+            + '<div class="form-grid">'
+            + '<label>标题<input type="text" id="bf-title" maxlength="200" value="' + esc(b.title || '') + '"></label>'
+            + '<label>副标题<input type="text" id="bf-subtitle" maxlength="200" value="' + esc(b.subtitle || '') + '"></label>'
+            + '<label>按钮文案<input type="text" id="bf-cta" maxlength="50" value="' + esc(b.cta_text || '') + '"></label>'
+            + '<label>跳转链接<input type="text" id="bf-link" maxlength="500" value="' + esc(b.link_url || '') + '" placeholder="站内路径或白名单 http(s) 地址"></label>'
+            + '<label>生效时间<input type="datetime-local" id="bf-from" value="' + esc((b.valid_from || '').replace(' ', 'T')) + '"></label>'
+            + '<label>失效时间<input type="datetime-local" id="bf-to" value="' + esc((b.valid_to || '').replace(' ', 'T')) + '"></label>'
+            + '</div>'
+            + '<label class="inline-check"><input type="checkbox" id="bf-enabled"' + (b.status === 'enabled' ? ' checked' : '') + '> 立即启用</label>'
+            + '<div class="modal-actions"><button type="button" class="btn btn-ghost" id="bf-cancel">取消</button>'
+            + '<button type="button" class="btn" id="bf-save">保存</button></div>');
+
+        document.getElementById('bf-file').onchange = async function (e) {
+            var file = e.target.files[0];
+            if (!file) return;
+            if (file.size > 500 * 1024) { toast('图片不能超过 500KB', 'error'); return; }
+            var form = new FormData();
+            form.append('image', file);
+            try {
+                var result = await api('/banners/upload', { method: 'POST', body: form });
+                bannerState.uploaded = result.data.image_url;
+                document.getElementById('bf-preview').innerHTML = '<img src="' + esc(bannerState.uploaded) + '" alt="预览">';
+                toast('图片已上传');
+            } catch (err) { toast(err.message, 'error'); }
+        };
+        document.getElementById('bf-cancel').onclick = closeModal;
+        document.getElementById('bf-save').onclick = async function () {
+            var val = function (id) { return document.getElementById(id).value.trim(); };
+            var payload = {
+                name: val('bf-name'), image_url: bannerState.uploaded,
+                priority: parseInt(val('bf-priority'), 10) || 0,
+                title: val('bf-title'), subtitle: val('bf-subtitle'),
+                cta_text: val('bf-cta'), link_url: val('bf-link'),
+                valid_from: val('bf-from'), valid_to: val('bf-to'),
+                status: document.getElementById('bf-enabled').checked ? 'enabled' : 'disabled'
+            };
+            try {
+                if (banner) await api('/banners/' + b.id, jsonBody(payload));
+                else await api('/banners', jsonBody(payload));
+                closeModal(); toast('广告已保存'); renderBanners();
+            } catch (err) { toast(err.message, 'error'); }
+        };
+    }
 
     async function paint(key) {
         if (!Object.prototype.hasOwnProperty.call(SECTIONS, key)) {
@@ -1401,6 +2472,8 @@
                 '请按 <b>Ctrl + F5</b>（macOS 为 <b>Cmd + Shift + R</b>）强制刷新后重试。</div></div>';
             return;
         }
+        var hashArg = parseHash();
+        var arg = hashArg.key === key ? hashArg.arg : '';
         activateMenu(key);
         view.innerHTML = '<div class="loading">正在加载管理数据…</div>';
         try {
@@ -1414,7 +2487,14 @@
             else if (key === 'categories') await renderCategories('');
             else if (key === 'questions') await renderQuestions('', '', 1);
             else if (key === 'practice') await renderPracticeBanks('', '');
+            else if (key === 'syllabus') {
+                var keep = sylKeepScroll;
+                sylKeepScroll = false;
+                if (arg) await renderSyllabusDetail(arg, keep);
+                else await renderSyllabusList();
+            }
             else if (key === 'rankings') await renderRankings('day');
+            else if (key === 'banners') await renderBanners();
         } catch (err) {
             view.innerHTML = '<div class="card"><div class="empty">加载失败：' + esc(err.message) + '</div></div>';
         }

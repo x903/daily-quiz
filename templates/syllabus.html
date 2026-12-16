@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='practice.css', v=asset_version) }}">
+{% endblock %}
+{% block content %}
+<nav class="breadcrumb" aria-label="面包屑">
+    {% for c in crumbs %}
+        {% if not loop.last %}<a href="{{ c.url }}">{{ c.label }}</a><span class="breadcrumb-sep">/</span>
+        {% else %}<span class="breadcrumb-current">{{ c.label }}</span>{% endif %}
+    {% endfor %}
+</nav>
+
+<div class="syl-page">
+    <header class="syl-hero">
+        <div class="syl-hero-main">
+            <span class="eyebrow">{{ cert.vendor_name }} · {{ cert.cert_name }}</span>
+            <h1>{{ cert.cert_name }} 考试大纲</h1>
+            <p class="syl-hero-sub">
+                {{ cert.direction_name }}{% if cert.level_name %} · {{ cert.level_name }}{% endif %}
+                {% if syllabus.exam_code %} · 考试代码 {{ syllabus.exam_code }}{% endif %}
+                {% if syllabus.version %} · 大纲版本 {{ syllabus.version }}{% endif %}
+            </p>
+            <div class="meta-chips">
+                <span class="syl-source-badge syl-src-{{ syllabus.source_level }}">{{ syllabus.source_level_label }}</span>
+                <span class="chip">大纲版本 <b>{{ syllabus.version }}</b>{% if is_current %} · 现行{% endif %}</span>
+                {% if syllabus.exam_code %}<span class="chip">考试代码 <b>{{ syllabus.exam_code }}</b></span>{% endif %}
+                <span class="chip">核对日期 <b>{{ syllabus.checked_at or '—' }}</b></span>
+                <span class="chip"><b>{{ domains|length }}</b> 个知识域 · <b>{{ stats.node_total }}</b> 个知识点</span>
+            </div>
+        </div>
+        <div class="syl-hero-side">
+            <label class="syl-version-switch" for="syl-version-select">
+                <span>切换版本</span>
+                <select id="syl-version-select" data-base="{{ syllabus_url }}">
+                    {% for v in versions %}
+                    <option value="{{ v.version }}"{% if v.version == syllabus.version %} selected{% endif %}>
+                        {{ v.version }}{% if v.is_current %}（现行）{% elif v.status == 'retired' %}（历史）{% endif %}
+                    </option>
+                    {% endfor %}
+                </select>
+            </label>
+            <a class="btn btn-ghost btn-sm" href="{{ cert_url }}">← 返回认证页</a>
+        </div>
+    </header>
+
+    {% if not is_current %}
+    <div class="syl-history-notice" role="note">
+        <strong>历史版本</strong>
+        <span>当前查看的是已下线的历史大纲 {{ syllabus.version }}{% if syllabus.effective_to %}（生效至 {{ syllabus.effective_to }}）{% endif %}，仅供查阅，不提供练题入口。</span>
+        {% if current_version %}<a href="{{ syllabus_url }}">查看现行版本 {{ current_version }} →</a>{% endif %}
+    </div>
+    {% endif %}
+
+    <div class="syl-layout">
+        <aside class="syl-toc" aria-label="知识域目录">
+            <h2>知识域目录</h2>
+            <nav class="syl-toc-nav">
+                {% for d in domains %}
+                <a class="syl-toc-item" href="#{{ d.code }}" data-anchor="{{ d.code }}">
+                    <span class="syl-toc-code syl-c{{ loop.index0 % 6 }}">{{ d.code }}</span>
+                    <span class="syl-toc-name">{{ d.name }}</span>
+                    <em>{{ d.weight }}%</em>
+                </a>
+                {% endfor %}
+            </nav>
+            <div class="syl-toc-foot">
+                <a href="#versions">版本记录</a>
+                <a href="#source">来源与口径</a>
+            </div>
+            {% if is_current %}
+            <a class="btn btn-primary btn-sm syl-toc-cta" href="{{ practice_url }}?scope=syllabus">按大纲刷题</a>
+            {% endif %}
+        </aside>
+
+        <main class="syl-detail-main">
+            <section class="syl-card" id="overview">
+                <div class="syl-card-head">
+                    <h2>考试形式与规则</h2>
+                    <span class="muted">数据来源：{{ syllabus.source_level_label }} · 核对于 {{ syllabus.checked_at or '—' }}</span>
+                </div>
+                <div class="syl-facts-grid">
+                    <div><span>考试代码</span><b>{{ syllabus.exam_code or '—' }}</b></div>
+                    <div><span>大纲版本</span><b>{{ syllabus.version }}</b></div>
+                    <div><span>生效日期</span><b>{{ syllabus.effective_from or '—' }}{% if syllabus.effective_to %} ~ {{ syllabus.effective_to }}{% endif %}</b></div>
+                    <div><span>考试时长</span><b>{{ syllabus.duration_minutes }} 分钟</b></div>
+                    <div><span>考试题型</span><b>{{ syllabus.single_count }} 单选 · {{ syllabus.multiple_count }} 多选</b></div>
+                    <div><span>满分与及格</span><b>{{ syllabus.total_questions }} / {{ syllabus.pass_score|round|int }}</b></div>
+                    <div><span>站内题量</span><b>{{ syllabus.total_questions }} 题（{{ syllabus.single_count }} + {{ syllabus.multiple_count }}）</b></div>
+                    <div><span>站内合格线</span><b>{{ syllabus.pass_score|round|int }} / {{ syllabus.total_questions }}</b></div>
+                </div>
+                <div class="syl-stats-strip">
+                    <span>知识点覆盖 <b>{{ stats.node_covered }} / {{ stats.node_total }}</b>（{{ stats.coverage_pct }}%）</span>
+                    <span>配额达成 <b>{{ stats.question_bound }} / {{ stats.quota_total }}</b> 题（{{ stats.quota_pct }}%）</span>
+                    {% if stats.over_quota %}<span class="syl-warn">已挂题数超过站内配额，请复核配额</span>{% endif %}
+                </div>
+            </section>
+
+            <section class="syl-card" id="domains">
+                <div class="syl-card-head">
+                    <h2>知识域与知识点</h2>
+                    <span class="muted">{{ domains|length }} 个知识域 · {{ stats.node_total }} 个知识点 · 权重合计 {{ domains|sum(attribute='weight')|round(1) }}% · 站内配额 {{ stats.quota_total }} 题</span>
+                </div>
+                <div class="syl-accordion" id="syl-accordion">
+                    {% for d in domains %}
+                    <article class="syl-acc-item{% if loop.first %} is-open{% endif %}" id="{{ d.code }}" data-domain="{{ d.code }}">
+                        <button type="button" class="syl-acc-head" aria-expanded="{{ 'true' if loop.first else 'false' }}">
+                            <span class="syl-acc-code syl-c{{ loop.index0 % 6 }}">{{ d.code }}</span>
+                            <span class="syl-acc-title">
+                                <b>{{ d.name }}</b>
+                                <em>{{ d.node_count }} 个知识点 · 配额 {{ d.quota }} 题 · 已覆盖 {{ d.node_covered }}/{{ d.node_count }}（{{ d.coverage_pct }}%）</em>
+                            </span>
+                            <span class="syl-acc-weight">{{ d.weight }}%</span>
+                            <span class="syl-acc-chevron" aria-hidden="true">▾</span>
+                        </button>
+                        <div class="syl-acc-body">
+                            {% for n in d.nodes %}
+                            <div class="syl-node-row">
+                                <span class="syl-node-code">{{ n.code }}</span>
+                                <div class="syl-node-main">
+                                    <b>{{ n.name }}</b>
+                                    {% if n.point_list %}<span class="syl-node-points">{{ n.point_list|join(' · ') }}</span>{% endif %}
+                                </div>
+                                <span class="syl-node-meta">{{ n.question_count }} 题{% if n.quota %} / 配额 {{ n.quota }}{% endif %}</span>
+                                {% if is_current %}
+                                <a class="syl-node-practice" href="{{ practice_url }}?node={{ n.id }}">练题</a>
+                                {% endif %}
+                            </div>
+                            {% endfor %}
+                        </div>
+                    </article>
+                    {% endfor %}
+                </div>
+            </section>
+
+            <section class="syl-card" id="versions">
+                <div class="syl-card-head">
+                    <h2>版本记录</h2>
+                    <span class="muted">共 {{ versions|length }} 个已发布版本</span>
+                </div>
+                <ul class="syl-version-list">
+                    {% for v in versions %}
+                    <li class="{% if v.version == syllabus.version %}is-active{% endif %}">
+                        <span class="syl-version-badge {{ 'is-current' if v.is_current else 'is-old' }}">{{ '现行' if v.is_current else '历史' }}</span>
+                        <b>{{ v.version }}</b>
+                        <span class="muted">
+                            生效 {{ v.effective_from or '—' }}{% if v.effective_to %} ~ {{ v.effective_to }}{% endif %}
+                            · 来源等级 {{ v.source_level }} · 核对 {{ v.checked_at or '—' }}
+                        </span>
+                        {% if v.version != syllabus.version %}
+                        <a href="{{ syllabus_url }}?v={{ v.version|urlencode }}">查看</a>
+                        {% else %}
+                        <span class="syl-version-here">当前页面</span>
+                        {% endif %}
+                    </li>
+                    {% endfor %}
+                </ul>
+            </section>
+
+            <section class="syl-card" id="source">
+                <div class="syl-card-head"><h2>来源与口径</h2></div>
+                <dl class="syl-source-list">
+                    <div>
+                        <dt>来源等级</dt>
+                        <dd>
+                            <span class="syl-source-badge syl-src-{{ syllabus.source_level }}">{{ syllabus.source_level_label }}</span>
+                            <span class="muted">{{ syllabus.source_level }} 级</span>
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>官方入口</dt>
+                        <dd>
+                            {% if syllabus.source_url %}
+                            <a href="{{ syllabus.source_url }}" target="_blank" rel="noopener nofollow">{{ syllabus.source_url }}</a>
+                            {% else %}—{% endif %}
+                        </dd>
+                    </div>
+                    <div>
+                        <dt>核对日期</dt>
+                        <dd>{{ syllabus.checked_at or '—' }}{% if syllabus.checked_by %} · 核对人 {{ syllabus.checked_by }}{% endif %}</dd>
+                    </div>
+                    <div>
+                        <dt>站内口径</dt>
+                        <dd>{{ syllabus.notes or '站内配额与合格线为本站按官方考纲整理的练习口径，不代表官方题量；官方未公布权重的认证按目标域条目均分并在来源等级标 B。' }}</dd>
+                    </div>
+                </dl>
+            </section>
+
+            {% if is_current %}
+            <div class="syl-detail-cta">
+                <a class="btn btn-primary btn-lg" href="{{ practice_url }}?scope=syllabus">按大纲刷题</a>
+                <a class="btn btn-ghost btn-lg" href="{{ cert_url }}">返回认证页</a>
+            </div>
+            {% else %}
+            <div class="syl-detail-cta">
+                <a class="btn btn-ghost btn-lg" href="{{ cert_url }}">返回认证页</a>
+                {% if current_version %}
+                <a class="btn btn-primary btn-lg" href="{{ syllabus_url }}">查看现行版本 {{ current_version }}</a>
+                {% endif %}
+            </div>
+            {% endif %}
+        </main>
+
+    </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='syllabus.js', v=asset_version) }}"></script>
+{% endblock %}

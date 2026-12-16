@@ -1,0 +1,224 @@
+{% extends "base.html" %}
+{% block extra_head %}
+<link rel="stylesheet" href="{{ url_for('static', filename='interview.css', v=asset_version) }}">
+{% endblock %}
+{% set diff_rank = {'入门': 1, '基础': 1, '进阶': 2, '中等': 2, '高级': 3, '困难': 3, '专家': 4} %}
+{% block content %}
+<nav class="breadcrumb" aria-label="面包屑">
+    {% for c in crumbs %}
+        {% if not loop.last %}<a href="{{ c.url }}">{{ c.label }}</a><span class="breadcrumb-sep">/</span>
+        {% else %}<span class="breadcrumb-current">{{ c.label }}</span>{% endif %}
+    {% endfor %}
+</nav>
+
+{% if mode == 'list' %}
+<div class="iv-page" data-page="list" data-logged-in="{{ '1' if logged_in else '0' }}">
+    <section class="iv-hero">
+        <span class="eyebrow">INTERVIEW QUESTION BANK</span>
+        <h1>运维面试题库</h1>
+        <p class="iv-hero-sub">
+            按岗位方向整理真实运维面试题：题干与考点公开，登录后可查看参考答案、关键点与面试官追问，
+            自评掌握程度后按「到期复习 → 未自评 → 薄弱优先」自动排期。
+        </p>
+        <div class="meta-chips">
+            <span class="chip"><b>{{ directions|length }}</b> 个方向</span>
+            <span class="chip"><b>{{ total_questions }}</b> 道面试题</span>
+            {% if not logged_in %}
+            <span class="chip chip-guest">登录后记录自评与掌握度</span>
+            {% endif %}
+        </div>
+    </section>
+
+    <section class="cert-section">
+        <div class="section-head">
+            <div>
+                <h2>选择面试方向</h2>
+                <p class="muted">每个方向独立统计题量与掌握度，可先看题再决定是否登录刷题</p>
+            </div>
+        </div>
+        <div class="iv-direction-grid">
+            {% for d in directions %}
+            <article class="iv-direction-card">
+                <header>
+                    <h3><a href="/interview/{{ d.slug }}">{{ d.name }}</a></h3>
+                    <span class="diff-tag diff-{{ diff_rank.get(d.level, 2) }}">{{ d.level }}</span>
+                </header>
+                <p class="iv-direction-summary">{{ d.summary }}</p>
+                {% if d.tops %}
+                <div class="iv-tops">
+                    {% for t in d.tops %}<span class="iv-top">{{ t }}</span>{% endfor %}
+                </div>
+                {% endif %}
+                <div class="iv-direction-stats">
+                    <span class="iv-stat"><b>{{ d.total }}</b> 题</span>
+                    {% if logged_in %}
+                    <span class="iv-stat">已掌握 <b>{{ d.mastered }}</b></span>
+                    <span class="iv-stat">待复习 <b>{{ d.due }}</b></span>
+                    <span class="iv-stat">掌握度 <b>{{ d.mastery }}%</b></span>
+                    {% else %}
+                    <span class="iv-stat iv-stat-muted">登录后查看掌握度</span>
+                    {% endif %}
+                </div>
+                {% if logged_in %}
+                <div class="iv-mastery-bar" aria-hidden="true"><i style="width: {{ d.mastery }}%"></i></div>
+                {% endif %}
+                <footer>
+                    {% if d.total > 0 %}
+                    <a class="btn btn-sm" href="/interview/{{ d.slug }}/practice">开始刷题</a>
+                    <a class="iv-link" href="/interview/{{ d.slug }}">看题目列表 →</a>
+                    {% else %}
+                    <a class="btn btn-ghost btn-sm" href="/interview/{{ d.slug }}">查看方向</a>
+                    {% endif %}
+                </footer>
+            </article>
+            {% endfor %}
+        </div>
+    </section>
+
+    <section class="cert-section">
+        <div class="iv-feature-grid">
+            <div class="iv-feature-card">
+                <h3>题干公开，答案登录可见</h3>
+                <p class="muted">题目、考点与难度全部公开可浏览；参考答案、关键点与追问只对登录用户开放，
+                    避免直接背答案，也保护题库内容。</p>
+            </div>
+            <div class="iv-feature-card">
+                <h3>三档自评自动排期</h3>
+                <p class="muted">「没答上来 / 答得模糊 / 答得清楚」分别安排 1 / 3 / 30 天后复习；
+                    掌握度按「答得清楚题数 ÷ 方向总题数」计算，不会因为刷几道题就虚高。</p>
+            </div>
+            <div class="iv-feature-card">
+                <h3>按薄弱点组卷</h3>
+                <p class="muted">刷题页每次随机打散后，优先出现到期复习题与未自评题，其次按自评等级由弱到强排布。</p>
+            </div>
+        </div>
+    </section>
+</div>
+
+{% else %}
+{% set total_pages = ((listing.total + listing.page_size - 1) // listing.page_size) if listing.total else 1 %}
+<div class="iv-page" data-page="direction" data-slug="{{ leaf.direction_slug }}" data-logged-in="{{ '1' if logged_in else '0' }}">
+    <section class="iv-hero iv-hero-direction">
+        <div class="iv-hero-head">
+            <div>
+                <span class="eyebrow">面试题库 · {{ leaf.direction_name }}</span>
+                <h1>{{ leaf.direction_name }}面试题</h1>
+                <p class="iv-hero-sub">{{ leaf.summary }}</p>
+            </div>
+            <div class="iv-progress-panel" data-progress-panel>
+                {% if logged_in %}
+                <div class="iv-progress-main"><b data-progress-mastery>{{ stats.mastery }}</b><span>% 掌握度</span></div>
+                <div class="iv-mastery-bar" aria-hidden="true"><i data-progress-bar style="width: {{ stats.mastery }}%"></i></div>
+                <p class="iv-progress-meta" data-progress-meta>共 {{ stats.total }} 题 · 已自评 {{ stats.rated }} · 已掌握 {{ stats.mastered }} · 待复习 {{ stats.due }}</p>
+                {% else %}
+                <div class="iv-guest-panel">
+                    <strong>登录后开始自测</strong>
+                    <span>自评掌握度、到期复习提醒与个人进度</span>
+                    <a class="btn btn-sm" href="/interview/{{ leaf.direction_slug }}/practice">去登录 / 刷题</a>
+                </div>
+                {% endif %}
+            </div>
+        </div>
+        {% if leaf.topics %}
+        <div class="iv-tops iv-tops-hero">
+            {% for t in leaf.topics.replace('、', '/').replace('，', '/').split('/') %}
+            {% if t.strip() %}<span class="iv-top">{{ t.strip() }}</span>{% endif %}
+            {% endfor %}
+        </div>
+        {% endif %}
+        <div class="hero-actions">
+            <a class="btn btn-lg" href="/interview/{{ leaf.direction_slug }}/practice">
+                {{ '开始刷题' if logged_in else '登录后开始刷题' }}
+            </a>
+            <a class="btn btn-ghost btn-lg" href="/interview">全部面试方向</a>
+        </div>
+    </section>
+
+    <section class="iv-list-section">
+        <div class="section-head">
+            <div>
+                <h2>题目列表</h2>
+                <p class="muted">
+                    {% if listing.total %}
+                    共 {{ listing.total }} 道题{% if filter_ != 'all' %}（已筛选）{% endif %}，题干与考点公开；
+                    {{ '点击「查看参考答案」展开答案并自评' if logged_in else '登录后可查看参考答案、关键点与追问' }}
+                    {% else %}
+                    这个方向的题库正在建设中
+                    {% endif %}
+                </p>
+            </div>
+            {% if listing.total %}
+            <div class="iv-filter-tabs" role="tablist" aria-label="题目筛选">
+                <a class="iv-filter{% if filter_ == 'all' %} is-active{% endif %}" href="/interview/{{ leaf.direction_slug }}">全部</a>
+                <a class="iv-filter{% if filter_ == 'unmastered' %} is-active{% endif %}" href="/interview/{{ leaf.direction_slug }}?filter=unmastered">未掌握</a>
+                <a class="iv-filter{% if filter_ == 'due' %} is-active{% endif %}" href="/interview/{{ leaf.direction_slug }}?filter=due">待复习</a>
+            </div>
+            {% endif %}
+        </div>
+
+        {% if listing.total %}
+        <div class="iv-list" data-interview-list>
+            {% for item in listing['items'] %}
+            <article class="iv-card" data-qid="{{ item.id }}" data-qindex="{{ item.index }}" tabindex="0">
+                <header class="iv-card-head">
+                    <span class="iv-index">Q{{ item.index }}</span>
+                    <span class="diff-tag diff-{{ diff_rank.get(item.level, 2) }}">{{ item.level }}</span>
+                    {% if item.tops %}
+                    <span class="iv-card-tops">
+                        {% for t in item.tops %}<span class="iv-top">#{{ t }}</span>{% endfor %}
+                    </span>
+                    {% endif %}
+                    {% if logged_in and item.rating %}
+                    <span class="iv-rating-tag iv-rating-{{ item.rating }}" data-rating-tag>{{ {1: '没答上来', 2: '答得模糊', 3: '答得清楚'}[item.rating] }}</span>
+                    {% elif logged_in %}
+                    <span class="iv-rating-tag is-none" data-rating-tag>未自评</span>
+                    {% endif %}
+                </header>
+                <h3 class="iv-question">{{ item.question }}</h3>
+                <div class="iv-card-actions">
+                    {% if logged_in %}
+                    <button type="button" class="btn btn-sm iv-reveal-btn" data-reveal="{{ item.id }}">查看参考答案</button>
+                    {% else %}
+                    <a class="btn btn-sm iv-reveal-btn" href="/interview/{{ leaf.direction_slug }}/practice?q={{ item.id }}">登录后查看参考答案</a>
+                    {% endif %}
+                </div>
+                {% if logged_in %}
+                <div class="iv-answer" data-answer hidden></div>
+                <div class="iv-rate" data-rate-box hidden>
+                    <span class="iv-rate-label">这道题你答得怎么样？</span>
+                    <button type="button" class="iv-rate-btn" data-rate="1">没答上来<em>1 天后复习</em></button>
+                    <button type="button" class="iv-rate-btn" data-rate="2">答得模糊<em>3 天后复习</em></button>
+                    <button type="button" class="iv-rate-btn" data-rate="3">答得清楚<em>30 天后复习</em></button>
+                </div>
+                {% else %}
+                <div class="iv-guest-note">登录后可查看参考答案、关键点与面试官追问，并记录自评与复习计划。</div>
+                {% endif %}
+            </article>
+            {% endfor %}
+        </div>
+
+        {% if total_pages > 1 %}
+        <nav class="iv-pager" aria-label="分页">
+            {% if listing.page > 1 %}
+            <a class="iv-page-link" href="/interview/{{ leaf.direction_slug }}?page={{ listing.page - 1 }}{% if filter_ != 'all' %}&filter={{ filter_ }}{% endif %}">← 上一页</a>
+            {% else %}<span class="iv-page-link is-disabled">← 上一页</span>{% endif %}
+            <span class="iv-page-info">第 {{ listing.page }} / {{ total_pages }} 页</span>
+            {% if listing.page < total_pages %}
+            <a class="iv-page-link" href="/interview/{{ leaf.direction_slug }}?page={{ listing.page + 1 }}{% if filter_ != 'all' %}&filter={{ filter_ }}{% endif %}">下一页 →</a>
+            {% else %}<span class="iv-page-link is-disabled">下一页 →</span>{% endif %}
+        </nav>
+        {% endif %}
+        {% else %}
+        <div class="empty-box">
+            <h3>题库建设中</h3>
+            <p class="muted">这个方向的面试题正在整理，上线后会第一时间出现在这里。可以先看看其他方向。</p>
+            <a class="btn btn-sm" href="/interview">查看全部面试方向</a>
+        </div>
+        {% endif %}
+    </section>
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='interview.js', v=asset_version) }}"></script>
+{% endblock %}

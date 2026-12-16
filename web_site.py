@@ -1,12 +1,11 @@
 """认证题库网 · 用户端页面与 JSON API。
 
 页面（全部服务端渲染，利于 SEO）：
-    /                       首页：左侧认证分类、右侧排行榜
+    /                       首页：顶部广告位、首屏排行榜、认证分类
     /cert/<vendor>          厂商频道
     /cert/<vendor>/<dir>    方向频道；单级方向直接渲染认证详情
     /cert/<vendor>/<dir>/<level>  认证详情（介绍 + 题库 + 每日答题入口）
     /daily-quiz             每日答题（选认证 → 10 题 → 得分与错题解析）
-    /ranking                排行榜（日/周/月）
     /profile                个人中心：账号 + 荣誉档案 + 排名 + 历史记录（需登录）
     /honors                 旧地址，301 到 /profile
 
@@ -16,6 +15,8 @@
     POST /api/quiz/start
     POST /api/quiz/submit
     GET  /api/ranking
+    GET  /api/home-top-slot
+    GET  /api/quote/today       兼容旧调用方
     GET  /api/profile/me
 """
 from __future__ import annotations
@@ -29,10 +30,14 @@ from flask import (Blueprint, jsonify, redirect, render_template, request,
 import account
 import bank
 import catalog
+import daily_quote
+import home_banners
+import interview
 import practice_bank
 import quiz_service
 import security
 import seo as seo_util
+import syllabus
 
 site = Blueprint("site", __name__)
 
@@ -101,22 +106,29 @@ def _platform_stats() -> dict:
     questions = int(sum(bank.counts_by_path().values()))
     conn = bank._conn()
     try:
+        # 面试方向（path 以 interview/ 开头）不是认证，题库量单独在 /interview 统计
         categories = conn.execute(
             "SELECT COUNT(*) AS c FROM cert_categories c WHERE c.status='active' "
-            "AND ("
+            "AND c.path_slug NOT LIKE 'interview/%' AND ("
             "  (SELECT COUNT(*) FROM questions q WHERE q.cert_category_id=c.id AND q.status='active')>0"
             "  OR (SELECT COUNT(*) FROM bank_questions bq JOIN question_banks b ON bq.bank_id=b.id "
-            "      WHERE b.cert_path=c.path_slug AND bq.status='active' AND b.status='published')>0"
+            "      WHERE b.cert_path=c.path_slug AND bq.status='active' AND b.status='published' "
+            "      AND b.bank_mode='exam')>0"
             ")"
         ).fetchone()["c"]
         quizzes = int(conn.execute("SELECT COUNT(*) AS c FROM quiz_records").fetchone()["c"]) \
             + int(conn.execute("SELECT COUNT(*) AS c FROM bank_practice_sessions").fetchone()["c"])
         users = conn.execute("SELECT COUNT(*) AS c FROM users").fetchone()["c"]
+        today_users = conn.execute(
+            "SELECT COUNT(DISTINCT user_id) AS c FROM points_ledger WHERE earned_date = ?",
+            (date.today().isoformat(),),
+        ).fetchone()["c"]
         return {
             "questions": int(questions),
             "quizzes": int(quizzes),
             "users": int(users),
             "categories": int(categories),
+            "today_users": int(today_users),
         }
     finally:
         conn.close()
@@ -124,14 +136,15 @@ def _platform_stats() -> dict:
 
 def _period() -> str:
     period = (request.args.get("period") or "day").strip()
-    return period if period in ("day", "week", "month") else "day"
+    # month 保留为历史链接兼容；首页与排行榜页默认展示日/周/总。
+    return period if period in ("day", "week", "total", "month") else "day"
 
 
 def _ranking_block(period: str | None = None, limit: int = 8) -> dict:
     period = period or _period()
     user = security.resolve_current_user()
     data = bank.ranking_payload(period, limit, user["id"] if user else None)
-    data["labels"] = {"day": "日榜", "week": "周榜", "month": "月榜"}
+    data["labels"] = {"day": "日榜", "week": "周榜", "total": "总榜", "month": "月榜"}
     return data
 
 
@@ -152,7 +165,7 @@ def _related_leaves(leaf: dict, limit: int = 4) -> list[dict]:
 def render_home():
     tree = _tree_with_counts()
     stats = _platform_stats()
-    ranking = _ranking_block("day", 8)
+    ranking = _ranking_block(_period(), 10)
     meta = catalog.home_seo()
     seo = seo_util.page(
         meta["title"], meta["description"], "/",
@@ -167,6 +180,8 @@ def render_home():
         tree=tree,
         stats=stats,
         ranking=ranking,
+        top_slot=home_banners.resolve_slot(),
+        slogan=daily_quote.SITE_SLOGAN,
         today=date.today().isoformat(),
         logged_in=logged_in,
     )
@@ -177,8 +192,21 @@ def api_home():
     return jsonify({"ok": True, "data": {
         "tree": _tree_with_counts(),
         "stats": _platform_stats(),
-        "ranking": _ranking_block("day", 8),
+        "ranking": _ranking_block(_period(), 10),
+        "top_slot": home_banners.resolve_slot(),
+        "slogan": daily_quote.SITE_SLOGAN,
     }})
+
+
+@site.route("/api/home-top-slot")
+def api_home_top_slot():
+    return jsonify({"ok": True, "data": home_banners.resolve_slot()})
+
+
+@site.route("/api/quote/today")
+def api_quote_today():
+    """兼容旧调用方：仍返回统一 slot 契约（可能含广告）。"""
+    return jsonify({"ok": True, "data": home_banners.resolve_slot()})
 
 
 # ---------------------------------------------------------------------------
@@ -190,6 +218,9 @@ def vendor_page(vendor_slug: str):
     vendor = catalog.get_vendor(vendor_slug)
     if not vendor:
         return render_template("404.html", seo={"title": "页面不存在 - 认证题库网"}), 404
+    if vendor.get("kind") == "quiz":
+        # 面试题库走独立前缀 /interview，不占用 /cert 命名空间
+        return redirect("/interview", code=301)
     tree = next(v for v in _tree_with_counts() if v["slug"] == vendor_slug)
     leaves = catalog.vendor_leaves(vendor_slug)
     counts = bank.counts_by_path()
@@ -225,6 +256,8 @@ def direction_page(vendor_slug: str, direction_slug: str):
     direction = catalog.get_direction(vendor_slug, direction_slug)
     if not vendor or not direction:
         return render_template("404.html", seo={"title": "页面不存在 - 认证题库网"}), 404
+    if vendor.get("kind") == "quiz":
+        return redirect(f"/interview/{direction_slug}", code=301)
     if catalog.is_single_level(vendor_slug, direction_slug):
         # 单级方向本身就是认证详情页
         return render_leaf(f"{vendor_slug}/{direction_slug}")
@@ -258,13 +291,150 @@ def direction_page(vendor_slug: str, direction_slug: str):
 
 @site.route("/cert/<vendor_slug>/<direction_slug>/<level_slug>")
 def leaf_page(vendor_slug: str, direction_slug: str, level_slug: str):
+    # 单级认证的大纲 / 练习页与三级路由同形：/cert/<vendor>/<direction>/syllabus
+    if level_slug in ("syllabus", "practice"):
+        path = f"{vendor_slug}/{direction_slug}"
+        if catalog.get_leaf(path):
+            if level_slug == "syllabus":
+                return render_syllabus(path)
+            return render_syllabus_practice(path)
     return render_leaf(f"{vendor_slug}/{direction_slug}/{level_slug}")
+
+
+@site.route("/cert/<vendor_slug>/<direction_slug>/<level_slug>/syllabus")
+def syllabus_page(vendor_slug: str, direction_slug: str, level_slug: str):
+    return render_syllabus(f"{vendor_slug}/{direction_slug}/{level_slug}")
+
+
+@site.route("/cert/<vendor_slug>/<direction_slug>/<level_slug>/practice")
+def syllabus_practice_page(vendor_slug: str, direction_slug: str, level_slug: str):
+    return render_syllabus_practice(f"{vendor_slug}/{direction_slug}/{level_slug}")
+
+
+def render_syllabus(path: str, version: str | None = None):
+    """考试大纲详情页（服务端渲染，SEO 首屏）：支持 ?v= 版本切换。"""
+    leaf = catalog.get_leaf(path)
+    if not leaf or leaf.get("kind") == "quiz":
+        return render_template("404.html", seo={"title": "页面不存在 - 认证题库网"}), 404
+    version = (version if version is not None else request.args.get("v") or "").strip() or None
+    try:
+        data = syllabus.public_syllabus(path, version=version)
+        version_list = syllabus.versions(path)
+    except syllabus.SyllabusError as exc:
+        title = "认证考试大纲暂未发布 - 认证题库网"
+        return render_template(
+            "404.html",
+            seo=seo_util.page(title, exc.message, f"/cert/{path}/syllabus", robots="noindex,follow"),
+        ), 404
+    cert = data["cert"]
+    syl = data["syllabus"]
+    domains = data["domains"]
+    stats = data["stats"]
+    is_current = bool(data["is_current"])
+    canonical = f"/cert/{path}/syllabus"
+    title = f"{cert['cert_name']}考试大纲（{syl['exam_code']} {syl['version']}）- 认证题库网"
+    description = (
+        f"{cert['cert_name']}考试大纲（考试代码 {syl['exam_code']}，大纲版本 {syl['version']}）："
+        f"{len(domains)} 个知识域、{stats['node_total']} 个知识点，站内配额 {syl['total_questions']} 题，"
+        f"考试时长 {syl['duration_minutes']} 分钟，{syl['single_count']} 单选 + {syl['multiple_count']} 多选。"
+    )
+    crumbs = catalog.breadcrumbs_for_path(path) + [{"label": "考试大纲", "url": canonical}]
+    seo = seo_util.page(
+        title, description, canonical,
+        keywords=f"{cert['cert_name']},考试大纲,{syl['exam_code']},{syl['version']},知识域,权重",
+        jsonld=seo_util.graph(
+            seo_util.breadcrumb_node(crumbs),
+            seo_util.learning_resource_node(
+                f"{cert['cert_name']}考试大纲（{syl['version']}）", description, canonical,
+                level=syl["version"], questions=syl["total_questions"],
+                vendor=cert["vendor_name"],
+            ),
+        ),
+    )
+    return render_template(
+        "syllabus.html",
+        seo=seo,
+        leaf=leaf,
+        cert=cert,
+        syllabus=syl,
+        domains=domains,
+        stats=stats,
+        versions=version_list,
+        is_current=is_current,
+        current_version=next((v["version"] for v in version_list if v.get("is_current")), ""),
+        crumbs=crumbs,
+        ranking=_ranking_block("day", 5),
+        cert_url=f"/cert/{path}",
+        syllabus_url=canonical,
+        practice_url=f"/cert/{path}/practice",
+        source_level_labels=syllabus.SOURCE_LEVEL_LABELS,
+    )
+
+
+def render_syllabus_practice(path: str):
+    """按大纲练习页（范围选择面板，图 3）：服务端渲染选项，前端提交 scope 组卷。"""
+    leaf = catalog.get_leaf(path)
+    if not leaf or leaf.get("kind") == "quiz":
+        return render_template("404.html", seo={"title": "页面不存在 - 认证题库网"}), 404
+    category = bank.get_category_by_path(path)
+    if not category:
+        return render_template("404.html", seo={"title": "页面不存在 - 认证题库网"}), 404
+    try:
+        options = syllabus.practice_options(path)
+    except syllabus.SyllabusError as exc:
+        return render_template(
+            "404.html",
+            seo=seo_util.page("按大纲练习暂不可用 - 认证题库网", exc.message,
+                              f"/cert/{path}/practice", robots="noindex,follow"),
+        ), 404
+    user = security.resolve_current_user()
+    preselect_domain = (request.args.get("domain") or "").strip().upper()
+    try:
+        preselect_node = int(request.args.get("node") or 0)
+    except (TypeError, ValueError):
+        preselect_node = 0
+    mode = "all"
+    if preselect_node:
+        mode = "nodes"
+    elif preselect_domain:
+        mode = "domains"
+    elif request.args.get("scope") == "bank":
+        mode = "bank"
+    title = f"{category['cert_name']}按大纲练习 - 认证题库网"
+    seo = seo_util.page(
+        title,
+        f"按{syllabus.SOURCE_LEVEL_LABELS.get(options.get('source_level') or 'B', '官方')}大纲选择知识域 / 知识点、"
+        f"题量与题型组卷练习：{options['version']} 大纲共 {len(options['domains'])} 个知识域。",
+        f"/cert/{path}/practice",
+        robots="noindex,follow",
+    )
+    return render_template(
+        "syllabus_practice.html",
+        seo=seo,
+        leaf=leaf,
+        category=category,
+        options=options,
+        cert=options["cert"],
+        mode=mode,
+        preselect_domain=preselect_domain,
+        preselect_node=preselect_node,
+        user=user,
+        logged_in=bool(user),
+        cert_url=f"/cert/{path}",
+        syllabus_url=f"/cert/{path}/syllabus",
+        crumbs=catalog.breadcrumbs_for_path(path) + [
+            {"label": "考试大纲", "url": f"/cert/{path}/syllabus"},
+            {"label": "按大纲练习", "url": f"/cert/{path}/practice"},
+        ],
+    )
 
 
 def render_leaf(path: str):
     leaf = catalog.get_leaf(path)
     if not leaf:
         return render_template("404.html", seo={"title": "页面不存在 - 认证题库网"}), 404
+    if leaf.get("kind") == "quiz":
+        return redirect(leaf["url"], code=301)
     category = bank.get_category_by_path(path)
     if not category:
         return render_template("404.html", seo={"title": "认证暂未开放 - 认证题库网"}), 404
@@ -289,11 +459,16 @@ def render_leaf(path: str):
     )
     bank_total = sum(int(b.get("question_count") or b.get("total_questions") or 0) for b in banks)
 
+    # v1.2 考试大纲：已发布现行大纲才渲染认证页模块，没有时回退 intro.exam_topics
+    current_syllabus = syllabus.current_syllabus(category["id"])
     title = category.get("seo_title") or leaf["seo_title"]
     keywords = category.get("seo_keywords") or leaf["keywords"]
     description = (category.get("seo_description") or leaf["seo_description"]
                    or (intro.get("summary") or "")[:110])
     crumbs = catalog.breadcrumbs_for_path(path)
+    # 实操类认证（Linux 基金会 / 红帽）强制声明：选择题模拟不能替代动手练习
+    vendor_notice = CERT_NOTICES.get(leaf.get("vendor_slug") or "", "")
+    prereq_notice = PREREQ_NOTICES.get(str(leaf.get("prerequisite") or ""), "")
     seo = seo_util.page(
         title, description, f"/cert/{path}",
         keywords=keywords,
@@ -322,6 +497,144 @@ def render_leaf(path: str):
         related=_related_leaves(leaf),
         ranking=_ranking_block("day", 5),
         crumbs=crumbs,
+        vendor_notice=vendor_notice,
+        prereq_notice=prereq_notice,
+        syllabus=current_syllabus,
+    )
+
+
+# 实操类认证的声明条与前置报考条件（需求 v1.1 第 6.3 节）
+CERT_NOTICES = {
+    "linuxfoundation": "真实考试为 100% 终端实操任务，本站提供知识点选择题模拟，不能替代动手练习",
+    "redhat": "红帽考试为纯实操，全程无选择题，本站题库用于知识点自测",
+}
+PREREQ_NOTICES = {
+    "cka": "报考 CKS 需先持有有效期内的 CKA",
+    "rhcsa": "报考 RHCE 需先通过 RHCSA",
+}
+
+
+# ---------------------------------------------------------------------------
+# 运维面试题库（kind='quiz'，独立前缀 /interview）
+# ---------------------------------------------------------------------------
+
+def _interview_crumbs(leaf: dict | None = None) -> list[dict]:
+    crumbs = [{"label": "首页", "url": "/"}, {"label": "面试题库", "url": "/interview"}]
+    if leaf:
+        crumbs.append({"label": leaf["direction_name"], "url": leaf["url"]})
+    return crumbs
+
+
+@site.route("/interview")
+def interview_index_page():
+    """面试题库列表：6 个岗位方向 + 每个方向的题量与我的掌握度。"""
+    user = security.resolve_current_user()
+    user_id = int(user["id"]) if user else 0
+    directions = interview.directions_payload(user_id)
+    total_questions = sum(int(d.get("total") or 0) for d in directions)
+    crumbs = _interview_crumbs()
+    title = "运维面试题库 - Linux / Kubernetes / 云平台 / 网络 / DevOps 面试题与参考答案 - 认证题库网"
+    description = (
+        "按 Linux 系统运维、Kubernetes 云原生、云平台、网络排障、DevOps / CI-CD、"
+        "数据库运维六大方向收录运维面试真题，每题给出参考答案、关键点与面试官追问，"
+        "登录后可查看答案并自评掌握度。"
+    )
+    seo = seo_util.page(
+        title, description, "/interview",
+        keywords="运维面试题,Linux面试题,Kubernetes面试题,云平台面试题,网络排障面试题,"
+                 "DevOps面试题,数据库运维面试题,SRE面试题",
+        jsonld=seo_util.graph(
+            seo_util.breadcrumb_node(crumbs),
+            seo_util.collection_node("运维面试题库", description, "/interview"),
+        ),
+    )
+    return render_template(
+        "interview.html",
+        seo=seo,
+        mode="list",
+        directions=directions,
+        total_questions=total_questions,
+        crumbs=crumbs,
+        logged_in=bool(user),
+    )
+
+
+@site.route("/interview/<direction_slug>")
+def interview_direction_page(direction_slug: str):
+    """方向题列表：题干与考点公开可索引，答案必须登录后通过 /reveal 获取。"""
+    leaf = catalog.get_interview_direction(direction_slug)
+    if not leaf:
+        return render_template("404.html", seo={"title": "页面不存在 - 认证题库网"}), 404
+    user = security.resolve_current_user()
+    user_id = int(user["id"]) if user else 0
+    stats = interview.progress(direction_slug, user_id)
+    page = max(1, int(request.args.get("page") or 1))
+    filter_ = (request.args.get("filter") or "all").strip().lower()
+    if filter_ not in interview.FILTERS:
+        filter_ = "all"
+    listing = interview.list_questions(
+        direction_slug, user_id=user_id, page=page, page_size=20, filter_=filter_,
+    )
+    crumbs = _interview_crumbs(leaf)
+    title = leaf["seo_title"]
+    description = leaf.get("seo_description") or (
+        f"{leaf['direction_name']}面试题汇总：共 {stats['total']} 道运维面试真题，"
+        "含参考答案、关键点与追问，登录后可查看答案并自评掌握度。"
+    )
+    seo = seo_util.page(
+        title, description, leaf["url"],
+        keywords=leaf.get("keywords") or "",
+        jsonld=seo_util.graph(
+            seo_util.breadcrumb_node(crumbs),
+            seo_util.collection_node(
+                f"{leaf['direction_name']}面试题", description, leaf["url"],
+            ),
+        ),
+    )
+    return render_template(
+        "interview.html",
+        seo=seo,
+        mode="direction",
+        leaf=leaf,
+        stats=stats,
+        listing=listing,
+        crumbs=crumbs,
+        filter_=filter_,
+        logged_in=bool(user),
+    )
+
+
+@site.route("/interview/<direction_slug>/practice")
+def interview_practice_page(direction_slug: str):
+    """面试刷题页：必须登录；未登录 302 到 /login?next=... 并保留 ?q= 定位。"""
+    leaf = catalog.get_interview_direction(direction_slug)
+    if not leaf:
+        return render_template("404.html", seo={"title": "页面不存在 - 认证题库网"}), 404
+    next_path = f"/interview/{direction_slug}/practice"
+    query = request.query_string.decode("utf-8", "ignore")
+    if query:
+        next_path = f"{next_path}?{query}"
+    user = security.resolve_current_user()
+    if not user:
+        return redirect("/login?next=" + quote(next_path, safe=""))
+    user_id = int(user["id"])
+    stats = interview.progress(direction_slug, user_id)
+    initial_q = (request.args.get("q") or "").strip()
+    seo = seo_util.page(
+        f"{leaf['direction_name']}面试题刷题 - 认证题库网",
+        f"按「到期复习 → 未自评 → 薄弱优先」组卷的{leaf['direction_name']}面试题刷题，"
+        "支持查看参考答案、关键点与追问并自评掌握度。",
+        next_path,
+        robots="noindex,nofollow",
+    )
+    return render_template(
+        "interview_practice.html",
+        seo=seo,
+        leaf=leaf,
+        stats=stats,
+        directions=interview.directions_payload(user_id),
+        initial_q=initial_q,
+        crumbs=_interview_crumbs(leaf),
     )
 
 
@@ -343,7 +656,7 @@ def daily_quiz_page():
             preselect = cat["path_slug"]
     seo = seo_util.page(
         "每日答题 - 认证题库随机 10 题在线练习 - 认证题库网",
-        "选择厂商、方向与等级，从对应认证题库随机抽取 10 道题，每题 10 分，"
+        "选择厂商、方向与等级，从对应认证题库随机抽取 10 道题，答对 1 题得 1 分、答错得 0 分，"
         "交卷后立即查看得分、正确率与错题解析。",
         "/daily-quiz",
         keywords="每日答题,认证题库,在线刷题,随机10题,认证考试模拟",
@@ -364,6 +677,45 @@ def daily_quiz_page():
     )
 
 
+def _syllabus_json_error(message: str, status: int = 400, code: str = ""):
+    return jsonify({"ok": False, "error": message, "code": code}), status
+
+
+@site.route("/api/certs/<path:path_slug>/syllabus")
+def api_certs_syllabus(path_slug: str):
+    """公开接口：认证现行已发布大纲（?v= 指定历史版本，只读）。"""
+    if (path_slug or "").startswith("interview/"):
+        return _syllabus_json_error("认证不存在", 404, "NOT_FOUND")
+    version = (request.args.get("v") or "").strip() or None
+    try:
+        data = syllabus.public_syllabus(path_slug, version=version)
+    except syllabus.SyllabusError as exc:
+        return _syllabus_json_error(exc.message, exc.status, exc.code)
+    return jsonify({"ok": True, "data": data})
+
+
+@site.route("/api/certs/<path:path_slug>/syllabus/versions")
+def api_certs_syllabus_versions(path_slug: str):
+    if (path_slug or "").startswith("interview/"):
+        return _syllabus_json_error("认证不存在", 404, "NOT_FOUND")
+    try:
+        items = syllabus.versions(path_slug)
+    except syllabus.SyllabusError as exc:
+        return _syllabus_json_error(exc.message, exc.status, exc.code)
+    return jsonify({"ok": True, "data": {"versions": items, "cert_path": path_slug.strip("/")}})
+
+
+@site.route("/api/certs/<path:path_slug>/practice/options")
+def api_certs_practice_options(path_slug: str):
+    if (path_slug or "").startswith("interview/"):
+        return _syllabus_json_error("认证不存在", 404, "NOT_FOUND")
+    try:
+        data = syllabus.practice_options(path_slug)
+    except syllabus.SyllabusError as exc:
+        return _syllabus_json_error(exc.message, exc.status, exc.code)
+    return jsonify({"ok": True, "data": data})
+
+
 @site.route("/api/cert/tree")
 def api_tree():
     return jsonify({"ok": True, "data": {"tree": _tree_with_counts()}})
@@ -371,6 +723,9 @@ def api_tree():
 
 @site.route("/api/cert/<path:path_slug>/intro")
 def api_intro(path_slug: str):
+    # 面试方向不是认证，简介接口不对外暴露
+    if (path_slug or "").startswith("interview/"):
+        return _json_error("认证分类不存在", 404)
     category = bank.get_category_by_path(path_slug)
     if not category:
         return _json_error("认证分类不存在", 404)
@@ -434,38 +789,8 @@ def api_quiz_submit():
 
 @site.route("/ranking")
 def ranking_page():
-    period = _period()
-    data = _ranking_block(period, 50)
-    period_label = data["labels"][period]
-    path = "/ranking" if period == "day" else f"/ranking?period={period}"
-    seo = seo_util.page(
-        f"认证题库排行榜 - {period_label} - 认证题库网",
-        "认证题库网积分排行榜：按日榜、周榜、月榜查看昵称、积分、答题次数与最高分，"
-        "每日答题每题 10 分，满分 100 分。",
-        path,
-        keywords="认证题库排行榜,刷题积分,每日答题排名,学习榜",
-        jsonld=seo_util.graph(seo_util.webpage_node(
-            f"认证题库排行榜 - {period_label}",
-            "查看认证题库网日榜、周榜、月榜的积分、答题次数与最高分。",
-            path,
-        )),
-    )
-    trend_owner = "我的"
-    trend = data.get("trend") or []
-    if not trend and data["rows"]:
-        trend = bank.user_trend(data["rows"][0]["user_id"])
-        trend_owner = data["rows"][0]["display_name"]
-    return render_template(
-        "ranking.html",
-        seo=seo,
-        period=period,
-        labels=data["labels"],
-        rows=data["rows"],
-        me=data.get("me"),
-        trend=trend,
-        trend_owner=trend_owner,
-        period_key=data["period_key"],
-    )
+    """v2.3：榜单收敛到首页，旧地址 302 回首页，避免用户踩空。"""
+    return redirect(url_for("index") + "#syl-rank", code=302)
 
 
 @site.route("/api/ranking")
@@ -486,12 +811,12 @@ def profile_page():
     """个人中心：账号信息 + 荣誉档案 + 排名 + 历史记录（原 /honors 的内容已并入）。"""
     user = security.resolve_current_user()
     data = bank.my_honors(user["id"], 50)
-    ranks = {p: bank.user_rank(p, user["id"]) for p in ("day", "week", "month")}
+    ranks = {p: bank.user_rank(p, user["id"]) for p in ("day", "week", "total")}
     profile = account.profile_payload(user["id"])
     seo = {
         "title": "个人中心 - 我的答题记录与荣誉 - 认证题库网",
         "keywords": "个人中心,答题记录,积分,荣誉徽章,认证刷题",
-        "description": "个人中心汇总我的累计积分、最佳成绩、答题次数、荣誉徽章、日/周/月排名与历史答题记录。",
+        "description": "个人中心汇总我的累计积分、最佳成绩、答题次数、荣誉徽章、日/周/总排名与历史答题记录。",
         "canonical": "/profile",
         "robots": "noindex,follow",
     }
@@ -522,7 +847,7 @@ def honors_legacy():
 def api_profile_me():
     user = security.resolve_current_user()
     data = bank.my_honors(user["id"], 50)
-    data["ranks"] = {p: bank.user_rank(p, user["id"]) for p in ("day", "week", "month")}
+    data["ranks"] = {p: bank.user_rank(p, user["id"]) for p in ("day", "week", "total")}
     data["avatar"] = dicebear_avatar(user["username"])
     return jsonify({"ok": True, "data": data})
 
@@ -553,6 +878,7 @@ def robots():
         "Disallow: /register",
         "Disallow: /forgot-password",
         "Disallow: /reset-password",
+        "Disallow: /interview/*/practice",
         "",
         "Sitemap: " + base + "/sitemap.xml",
     ]
@@ -561,23 +887,46 @@ def robots():
 
 @site.route("/sitemap.xml")
 def sitemap():
-    """公开可索引页面清单：首页 + 每日答题 + 排行榜 + 厂商/方向/认证三级页。"""
+    """公开可索引页面清单：首页 + 每日答题 + 厂商/方向/认证三级页。"""
     base = seo_util.base_url()
     today = date.today().isoformat()
     urls = [
         (base + "/", "1.0", "daily", today),
         (base + "/daily-quiz", "0.9", "daily", today),
-        (base + "/ranking", "0.8", "daily", today),
     ]
-    for vendor in catalog.VENDORS:
+    # v1.2：已发布大纲的认证追加考试大纲详情页（历史版本与练习页不收录）
+    try:
+        conn = bank._conn()
+        try:
+            syl_paths = {
+                row["path_slug"] for row in conn.execute(
+                    "SELECT c.path_slug FROM cert_syllabi s "
+                    "JOIN cert_categories c ON c.id = s.category_id "
+                    "WHERE s.status = 'published' AND c.status = 'active'"
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+    except Exception:  # noqa: BLE001 - 旧库尚未迁移时不影响 sitemap
+        syl_paths = set()
+    for vendor in catalog.cert_vendors():
         urls.append((base + f"/cert/{vendor['slug']}", "0.9", "weekly", ""))
         for direction in vendor["directions"]:
             urls.append((base + f"/cert/{vendor['slug']}/{direction['slug']}", "0.8", "weekly", ""))
-            for level in direction.get("levels") or ():
-                urls.append((
-                    base + f"/cert/{vendor['slug']}/{direction['slug']}/{level['slug']}",
-                    "0.7", "weekly", "",
-                ))
+            levels = direction.get("levels") or ()
+            if not levels:
+                leaf_path = f"{vendor['slug']}/{direction['slug']}"
+                if leaf_path in syl_paths:
+                    urls.append((base + f"/cert/{leaf_path}/syllabus", "0.7", "weekly", ""))
+            for level in levels:
+                leaf_path = f"{vendor['slug']}/{direction['slug']}/{level['slug']}"
+                urls.append((base + f"/cert/{leaf_path}", "0.7", "weekly", ""))
+                if leaf_path in syl_paths:
+                    urls.append((base + f"/cert/{leaf_path}/syllabus", "0.7", "weekly", ""))
+    # 面试题库：只收录公开的列表页与方向页，/practice 需登录不收录
+    urls.append((base + "/interview", "0.9", "weekly", today))
+    for leaf in catalog.interview_leaves():
+        urls.append((base + leaf["url"], "0.8", "weekly", ""))
     parts = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',

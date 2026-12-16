@@ -3,10 +3,10 @@
 全程使用独立临时数据库，不触碰正在运行的 data/quiz.db。
 
 覆盖：
-1. 目录配置：4 个厂商 / 34 个认证，path 唯一、层级完整，每个认证都有独立 SEO 文案；
+1. 目录配置：6 个认证厂商 / 40 个认证 + 6 个面试方向（kind=quiz），path 唯一、层级完整，每个叶子都有独立 SEO 文案；
 2. 导航树：厂商 → 方向 → 认证三层，单级方向退化为二级链接；
 3. 面包屑：厂商 / 方向 / 认证三种深度都正确；
-4. 页面可达性：4 个厂商频道、所有方向页、34 个认证页全部 200，未知路径 404；
+4. 页面可达性：6 个厂商频道、所有方向页、40 个认证页全部 200，未知路径 404；/cert/interview/* 301 到 /interview/*；
 5. 认证页首屏：介绍五段 + 模拟题库 + 每日答题入口，canonical 指向自身；
 6. sitemap.xml / robots.txt 覆盖全部认证页并屏蔽后台；
 7. 旧地址 /certification/* 与 /practice 301 到新结构；
@@ -51,15 +51,21 @@ try:
     auth.create_default_users()
 
     # ---------------------------------------------------------------- 1) 目录与 SEO
-    vendors = catalog.VENDORS
-    assert [v["slug"] for v in vendors] == ["aliyun", "huawei", "aws", "cisco"]
-    assert [v["name"] for v in vendors] == ["阿里云认证", "华为认证", "AWS 认证", "思科认证"]
+    vendors = catalog.cert_vendors()
+    assert [v["slug"] for v in vendors] == [
+        "aliyun", "huawei", "aws", "cisco", "linuxfoundation", "redhat",
+    ]
+    assert [v["name"] for v in vendors] == [
+        "阿里云认证", "华为认证", "AWS 认证", "思科认证", "Linux 基金会认证", "红帽认证",
+    ]
+    assert [v["slug"] for v in catalog.quiz_vendors()] == ["interview"]
 
-    leaves = catalog.all_leaves()
-    assert len(leaves) == 34, f"认证数量应为 34，实际 {len(leaves)}"
+    leaves = catalog.cert_leaves()
+    assert len(leaves) == 40, f"认证数量应为 40（原 34 + CKA/CKS/CKAD/RHCSA/RHCE/RHCA），实际 {len(leaves)}"
     paths = [leaf["path"] for leaf in leaves]
     assert len(set(paths)) == len(paths), "认证 path 必须唯一"
     for leaf in leaves:
+        assert leaf["kind"] == "cert", leaf["path"]
         assert leaf["url"] == f"/cert/{leaf['path']}", leaf["path"]
         assert leaf["cert_name"] and leaf["menu_name"], f"{leaf['path']} 缺少名称"
         assert leaf["positioning"] and leaf["audience"] and leaf["topics"] and leaf["advice"], \
@@ -69,7 +75,22 @@ try:
         assert leaf["seo_title"] == f"{leaf['cert_name']}题库 - 认证题库网", leaf["path"]
         assert leaf["cert_name"] in leaf["keywords"], leaf["path"]
         assert "题库" in leaf["keywords"] and len(leaf["seo_description"]) >= 10, leaf["path"]
-    assert len({leaf["seo_title"] for leaf in leaves}) == 34, "认证页 title 不得重复"
+    assert len({leaf["seo_title"] for leaf in leaves}) == 40, "认证页 title 不得重复"
+
+    # 面试题库方向（kind='quiz'）：URL 走 /interview/<slug>，path 仍为 interview/<slug>
+    quiz_leaves = catalog.interview_leaves()
+    assert len(quiz_leaves) == 6, f"面试方向应为 6 个，实际 {len(quiz_leaves)}"
+    assert [q["direction_slug"] for q in quiz_leaves] == [
+        "linux", "k8s", "cloud", "network", "devops", "db",
+    ]
+    for leaf in quiz_leaves:
+        assert leaf["kind"] == "quiz" and leaf["vendor_slug"] == "interview"
+        assert leaf["url"] == f"/interview/{leaf['direction_slug']}"
+        assert leaf["path"] == f"interview/{leaf['direction_slug']}"
+        assert leaf["seo_title"] == f"{leaf['direction_name']}面试题与参考答案 - 认证题库网"
+        assert leaf["seo_description"] and leaf["keywords"]
+    assert len({leaf["seo_title"] for leaf in quiz_leaves}) == 6
+    assert len({leaf["seo_title"] for leaf in catalog.all_leaves()}) == 46, "全站叶子 title 不得重复"
     for path, (url, title) in FLAGSHIPS.items():
         leaf = catalog.get_leaf(path)
         assert leaf and leaf["url"] == url, path
@@ -79,12 +100,22 @@ try:
     assert catalog.is_single_level("cisco", "ccna")
     assert not catalog.is_single_level("aliyun", "acp")
     assert catalog.get_leaf("aliyun/nope") is None
-    print("1) 4 厂商 / 34 认证目录唯一且完整，每个认证都有独立 SEO 标题与关键词 ✅")
+    print("1) 6 认证厂商 / 40 认证 + 6 面试方向目录唯一且完整，每个叶子都有独立 SEO 标题与关键词 ✅")
 
     # ---------------------------------------------------------------- 2) 导航树
     tree = catalog.nav_tree()
-    assert len(tree) == 4
-    aliyun, huawei, aws, cisco = tree
+    assert len(tree) == 6, "认证库导航只含 6 个认证厂商，面试题库不进入认证下拉"
+    assert [v["slug"] for v in tree] == [
+        "aliyun", "huawei", "aws", "cisco", "linuxfoundation", "redhat",
+    ]
+    aliyun, huawei, aws, cisco, linuxfoundation, redhat = tree
+    assert [c["label"] for c in linuxfoundation["directions"][0]["children"]] == [
+        "Kubernetes 管理员", "Kubernetes 安全专家", "Kubernetes 应用开发",
+    ]
+    assert [c["label"] for c in redhat["directions"][0]["children"]] == [
+        "红帽系统管理员", "红帽自动化工程师", "红帽认证架构师",
+    ]
+    assert "interview" not in [v["slug"] for v in tree], "面试题库不得混进认证库导航"
     assert [d["slug"] for d in aliyun["directions"]] == ["aca", "acp", "ace"]
     assert [c["label"] for c in aliyun["directions"][1]["children"]] == [
         "云计算高级工程师", "大模型高级工程师", "大数据高级工程师",
@@ -100,7 +131,7 @@ try:
     tree_paths += [d["url"].split("/cert/", 1)[1] for v in tree
                    for d in v["directions"] if d["single"]]
     assert sorted(tree_paths) == sorted(paths), "导航树必须覆盖全部认证且不重复"
-    print("2) 导航树三层结构正确：ACA 退化为二级链接，34 个认证全部挂到对应方向下 ✅")
+    print("2) 导航树三层结构正确：ACA 退化为二级链接，40 个认证全部挂到对应方向下；面试题库不进认证下拉 ✅")
 
     # ---------------------------------------------------------------- 3) 面包屑
     assert [c["label"] for c in catalog.breadcrumbs_for_path("aliyun/acp/cloud")] == [
@@ -121,12 +152,14 @@ try:
 
     # ---------------------------------------------------------------- 4) 页面可达性
     home = body_of(anon, "/")
-    assert "<title>认证题库网 - 阿里云、华为、AWS、思科认证题库与每日刷题</title>" in home
+    assert "<title>认证题库网 - 阿里云、华为、AWS、思科、Kubernetes 与红帽认证题库</title>" in home
     # canonical 统一输出绝对地址（SEO 规范），测试环境下 host 为 localhost
     assert re.search(r'<link rel="canonical" href="http://localhost/">', home)
     assert "阿里云认证" in home and "思科认证" in home
-    assert 'class="home-grid"' in home and 'class="home-main"' in home and 'class="home-side"' in home
-    assert "认证分类" in home and "排行榜" in home, "首页应为左侧分类 + 右侧排行榜"
+    assert 'class="hero hero-v2"' in home and 'id="syl-rank"' in home
+    assert 'class="home-catalog"' in home and 'id="home-ranking"' in home
+    assert "认证分类" in home and "排行榜" in home, "首页应为左侧主内容 + 右侧独立排行榜"
+    assert 'href="/interview"' in home and "运维面试题库" in home, "首页应有面试题库入口卡片"
 
     for vendor in vendors:
         page = body_of(anon, f"/cert/{vendor['slug']}")
@@ -153,14 +186,25 @@ try:
 
     for bad in ("/cert/nope", "/cert/aliyun/nope", "/cert/aliyun/acp/nope", "/cert/nope/x/y"):
         assert anon.get(bad).status_code == 404, f"{bad} 应返回 404"
-    print(f"4) 4 个厂商频道 + 全部方向页 + {len(leaves)} 个认证页可达，未知路径 404 ✅")
+    # 面试题库不占用 /cert 命名空间：/cert/interview* 301 到 /interview*
+    r = anon.get("/cert/interview")
+    assert r.status_code == 301 and r.headers["Location"].endswith("/interview")
+    r = anon.get("/cert/interview/k8s")
+    assert r.status_code == 301 and r.headers["Location"].endswith("/interview/k8s")
+    assert anon.get("/cert/interview/k8s/anything").status_code == 404
+    print(f"4) {len(vendors)} 个厂商频道 + 全部方向页 + {len(leaves)} 个认证页可达，未知路径 404；/cert/interview* 301 ✅")
 
     # ---------------------------------------------------------------- 5) sitemap / robots
     sitemap = body_of(anon, "/sitemap.xml")
     for leaf in leaves:
         assert f"<loc>http://localhost{leaf['url']}</loc>" in sitemap, leaf["url"]
+    assert "<loc>http://localhost/interview</loc>" in sitemap
+    for leaf in quiz_leaves:
+        assert f"<loc>http://localhost{leaf['url']}</loc>" in sitemap, leaf["url"]
     assert "<loc>http://localhost/daily-quiz</loc>" in sitemap
-    assert "<loc>http://localhost/ranking</loc>" in sitemap
+    assert "/ranking" not in sitemap, "v2.3：榜单仅首页展示，独立页不收录"
+    assert "/practice" not in sitemap, "刷题页需登录，不得进入 sitemap"
+    assert "/cert/interview" not in sitemap, "面试题库不得出现 /cert/interview 地址"
     assert sitemap.startswith("<?xml") and sitemap.rstrip().endswith("</urlset>")
     robots = body_of(anon, "/robots.txt")
     assert "Disallow: /admin" in robots and "Sitemap:" in robots
@@ -189,15 +233,17 @@ try:
     nav_html = body_of(user, "/")
     # 排行榜 / 错题本已从全站导航栏收起，只在个人中心内提供入口
     top_nav = nav_html.split('<nav class="nav">', 1)[1].split("</nav>", 1)[0]
-    for label in ("首页", "每日答题", "阿里云认证", "华为认证", "AWS 认证", "思科认证"):
+    for label in ("首页", "每日答题", "面试题库", "阿里云认证", "华为认证", "AWS 认证",
+                  "思科认证", "Linux 基金会认证", "红帽认证"):
         assert label in top_nav, f"用户端导航缺少：{label}"
+    assert 'href="/interview"' in top_nav, "导航应指向 /interview"
     for moved in ("排行榜", "错题本"):
         assert moved not in top_nav, f"「{moved}」不应出现在全站导航栏"
     # 入口迁移后，个人中心必须仍能直达两个页面
     profile_html = body_of(user, "/profile")
     for label in ("错题本", "排行榜"):
         assert label in profile_html, f"个人中心缺少「{label}」入口"
-    assert 'href="/wrong"' in profile_html and 'href="/ranking"' in profile_html
+    assert 'href="/wrong"' in profile_html and 'href="/#syl-rank"' in profile_html
     # 个人荣誉已并入个人中心：导航不再有独立入口，用户名即入口
     assert "个人荣誉" not in nav_html, "导航栏不应再出现「个人荣誉」"
     assert 'href="/profile"' in top_nav and 'title="进入个人中心"' in top_nav
@@ -216,7 +262,7 @@ try:
         assert moved not in anon_top, f"游客导航不应出现「{moved}」"
     assert "登录" in anon_nav and "注册" in anon_nav
     assert 'href="/profile"' not in anon_nav, "游客导航不应出现个人中心入口"
-    print("7) 用户端导航（无排行榜/错题本）、个人中心入口、三级下拉与无管理端入口 ✅")
+    print("7) 用户端导航（含面试题库、无排行榜/错题本）、个人中心入口、三级下拉与无管理端入口 ✅")
 
     print("\n全部通过：认证目录、频道页、SEO、旧地址兼容与导航渲染验证完成。")
 finally:

@@ -23,7 +23,7 @@ daily_records / wrong_questions / points_ledger / cert_intro 八张表的 CRUD�
 """
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import Optional
 
@@ -262,6 +262,66 @@ CREATE TABLE IF NOT EXISTS cert_intros (
     FOREIGN KEY (category_id) REFERENCES cert_categories(id) ON DELETE CASCADE
 );
 
+-- ---------------------------------------------------------------------------
+-- 认证考试大纲（v1.2）：大纲版本 / 知识域 / 末级知识点
+-- ---------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS cert_syllabi (
+    id               INTEGER PRIMARY KEY AUTOINCREMENT,
+    category_id      INTEGER NOT NULL,
+    exam_code        TEXT NOT NULL DEFAULT '',
+    version          TEXT NOT NULL,
+    effective_from   TEXT NOT NULL DEFAULT '',
+    effective_to     TEXT NOT NULL DEFAULT '',
+    duration_minutes INTEGER NOT NULL DEFAULT 0,
+    total_questions  INTEGER NOT NULL DEFAULT 0,
+    single_count     INTEGER NOT NULL DEFAULT 0,
+    multiple_count   INTEGER NOT NULL DEFAULT 0,
+    total_score      REAL NOT NULL DEFAULT 0,
+    pass_score       REAL NOT NULL DEFAULT 0,
+    source_level     TEXT NOT NULL DEFAULT 'B',
+    source_url       TEXT NOT NULL DEFAULT '',
+    checked_at       TEXT NOT NULL DEFAULT '',
+    checked_by       TEXT NOT NULL DEFAULT '',
+    status           TEXT NOT NULL DEFAULT 'draft',
+    notes            TEXT NOT NULL DEFAULT '',
+    created_by       TEXT NOT NULL DEFAULT '',
+    created_at       TEXT NOT NULL,
+    updated_at       TEXT NOT NULL DEFAULT '',
+    UNIQUE (category_id, version),
+    CHECK (total_score = total_questions),
+    FOREIGN KEY (category_id) REFERENCES cert_categories(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_syllabus_status ON cert_syllabi(status, category_id);
+
+CREATE TABLE IF NOT EXISTS syllabus_domains (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    syllabus_id INTEGER NOT NULL,
+    code        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    weight      REAL NOT NULL DEFAULT 0,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (syllabus_id, code),
+    FOREIGN KEY (syllabus_id) REFERENCES cert_syllabi(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_domain_syllabus ON syllabus_domains(syllabus_id);
+
+CREATE TABLE IF NOT EXISTS syllabus_nodes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    syllabus_id INTEGER NOT NULL,
+    domain_id   INTEGER NOT NULL,
+    code        TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    points      TEXT NOT NULL DEFAULT '',
+    quota       INTEGER NOT NULL DEFAULT 0,
+    sort_order  INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (syllabus_id, code),
+    FOREIGN KEY (domain_id) REFERENCES syllabus_domains(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_node_domain ON syllabus_nodes(domain_id);
+
 -- 每日答题记录（一次交卷一行，不覆盖）
 CREATE TABLE IF NOT EXISTS quiz_records (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -359,6 +419,8 @@ CREATE TABLE IF NOT EXISTS question_banks (
     cert_path          TEXT NOT NULL DEFAULT '',
     cert_name          TEXT NOT NULL DEFAULT '',
     category_id        INTEGER,
+    syllabus_id        INTEGER,
+    bank_mode          TEXT NOT NULL DEFAULT 'exam',
     level_tag          TEXT NOT NULL DEFAULT '基础',
     difficulty         TEXT NOT NULL DEFAULT '中等',
     description        TEXT NOT NULL DEFAULT '',
@@ -377,16 +439,20 @@ CREATE TABLE IF NOT EXISTS question_banks (
     created_at         TEXT NOT NULL,
     updated_at         TEXT NOT NULL DEFAULT '',
     published_at       TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (category_id) REFERENCES cert_categories(id) ON DELETE SET NULL
+    FOREIGN KEY (category_id) REFERENCES cert_categories(id) ON DELETE SET NULL,
+    FOREIGN KEY (syllabus_id) REFERENCES cert_syllabi(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_qb_status ON question_banks(status, sort_order);
+-- idx_qb_syllabus / idx_bq_node / idx_bps_syllabus 由 _ensure_syllabus_schema 在补齐列后创建
 CREATE INDEX IF NOT EXISTS idx_qb_cert ON question_banks(cert_path, status);
 CREATE INDEX IF NOT EXISTS idx_qb_vendor ON question_banks(vendor_slug, status);
+-- idx_qb_mode 由 _migrate 在补齐 bank_mode 列后创建：旧库执行本脚本时列可能还不存在
 
 CREATE TABLE IF NOT EXISTS bank_questions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     bank_id      INTEGER NOT NULL,
+    syllabus_node_id INTEGER,
     type         TEXT NOT NULL DEFAULT 'single',
     question     TEXT NOT NULL,
     options      TEXT NOT NULL DEFAULT '{}',
@@ -395,9 +461,14 @@ CREATE TABLE IF NOT EXISTS bank_questions (
     difficulty   TEXT NOT NULL DEFAULT '中等',
     sort_order   INTEGER NOT NULL DEFAULT 0,
     status       TEXT NOT NULL DEFAULT 'active',
+    -- 问答题（open）专用：参考答案 Markdown / 关键点 JSON 数组 / 追问 JSON 数组
+    answer_md    TEXT NOT NULL DEFAULT '',
+    key_points   TEXT NOT NULL DEFAULT '[]',
+    follow_ups   TEXT NOT NULL DEFAULT '[]',
     created_at   TEXT NOT NULL,
     updated_at   TEXT NOT NULL DEFAULT '',
-    FOREIGN KEY (bank_id) REFERENCES question_banks(id) ON DELETE CASCADE
+    FOREIGN KEY (bank_id) REFERENCES question_banks(id) ON DELETE CASCADE,
+    FOREIGN KEY (syllabus_node_id) REFERENCES syllabus_nodes(id) ON DELETE SET NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_bq_bank ON bank_questions(bank_id, sort_order);
@@ -409,8 +480,10 @@ CREATE TABLE IF NOT EXISTS bank_practice_sessions (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     token         TEXT NOT NULL UNIQUE,
     bank_id       INTEGER NOT NULL,
+    syllabus_id   INTEGER,
     user_id       INTEGER NOT NULL,
     question_ids  TEXT NOT NULL DEFAULT '[]',
+    scope_json    TEXT NOT NULL DEFAULT '',
     answers       TEXT NOT NULL DEFAULT '{}',
     total         INTEGER NOT NULL DEFAULT 0,
     answered      INTEGER NOT NULL DEFAULT 0,
@@ -493,6 +566,48 @@ CREATE TABLE IF NOT EXISTS bank_exam_awards (
 
 CREATE INDEX IF NOT EXISTS idx_bea_user_date ON bank_exam_awards(user_id, earned_date);
 CREATE INDEX IF NOT EXISTS idx_bea_session ON bank_exam_awards(session_id);
+
+-- 面试题自评与复习计划：一个用户 × 一道题只保留一行（UNIQUE），
+-- rating 取最新一次自评（1 没答上来 / 2 答得模糊 / 3 答得清楚），
+-- next_review_at 按间隔（+1 / +3 / +30 天）计算，用于「到期复习」组卷。
+CREATE TABLE IF NOT EXISTS interview_ratings (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id        INTEGER NOT NULL,
+    question_id    INTEGER NOT NULL,
+    bank_id        INTEGER NOT NULL,
+    rating         INTEGER NOT NULL DEFAULT 0,
+    rating_count   INTEGER NOT NULL DEFAULT 1,
+    last_rated_at  TEXT NOT NULL,
+    next_review_at TEXT NOT NULL DEFAULT '',
+    UNIQUE (user_id, question_id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (question_id) REFERENCES bank_questions(id) ON DELETE CASCADE,
+    FOREIGN KEY (bank_id) REFERENCES question_banks(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS idx_ir_due ON interview_ratings(user_id, next_review_at);
+CREATE INDEX IF NOT EXISTS idx_ir_bank ON interview_ratings(user_id, bank_id, rating);
+
+-- 首页顶部广告 Banner：管理员后台自助投放，名言作为无广告时的兜底内容。
+-- valid_from / valid_to 用 YYYY-MM-DD HH:MM:SS 文本，空串表示立即生效 / 长期有效，
+-- 字典序比较即时间先后，SQLite 与 MySQL 行为一致。
+CREATE TABLE IF NOT EXISTS home_banners (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    slot_id     TEXT NOT NULL DEFAULT 'home_top_slot',
+    name        TEXT NOT NULL,
+    image_url   TEXT NOT NULL,
+    title       TEXT NOT NULL DEFAULT '',
+    subtitle    TEXT NOT NULL DEFAULT '',
+    cta_text    TEXT NOT NULL DEFAULT '',
+    link_url    TEXT NOT NULL DEFAULT '',
+    priority    INTEGER NOT NULL DEFAULT 0,
+    status      TEXT NOT NULL DEFAULT 'disabled',
+    valid_from  TEXT NOT NULL DEFAULT '',
+    valid_to    TEXT NOT NULL DEFAULT '',
+    created_by  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT NOT NULL,
+    updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_hb_slot_status ON home_banners(slot_id, status, priority);
 """
 
 
@@ -537,6 +652,9 @@ def init_db() -> None:
         # 自由练习的预置考试规则（ACP 云计算 / ACP 大模型），只补缺失项
         import practice_bank
         practice_bank.seed_rules(conn)
+        # v1.2 认证考试大纲：幂等播种 40 套大纲，并把同分类题库、存量题回填挂载
+        import syllabus
+        syllabus.seed_syllabi(conn)
         conn.commit()
     finally:
         conn.close()
@@ -793,6 +911,321 @@ def _migrate(conn: db.Connection) -> None:
                 )
             except db.DatabaseError:
                 pass  # 极端脏数据下先跳过，下次启动清完孤儿题会重试
+
+
+    # --- 面试题库 / 问答题（open）迁移 ---------------------------------------
+    # bank_mode 区分模拟考卷（exam，默认）与面试刷题集（interview）；
+    # 问答题专用列只在 interview 题库使用，单选题保持空默认值。
+    qb_cols = _column_names(conn, "question_banks")
+    if "bank_mode" not in qb_cols:
+        conn.execute(
+            f"ALTER TABLE question_banks ADD COLUMN bank_mode {short_label} NOT NULL DEFAULT 'exam'"
+        )
+    try:
+        if is_mysql:
+            conn.execute("CREATE INDEX idx_qb_mode ON question_banks(bank_mode, status)")
+        else:
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_qb_mode ON question_banks(bank_mode, status)"
+            )
+    except Exception:
+        pass  # 索引已存在时忽略
+
+    bq_cols = _column_names(conn, "bank_questions")
+    # MySQL 的 TEXT 列不能带字面量默认值，旧库补列时允许为 NULL；
+    # SQLite 继续用 NOT NULL DEFAULT，读取侧统一用 _json_list / _json_dict 兜底。
+    bq_columns = (
+        ("answer_md", "TEXT NULL" if is_mysql else "TEXT NOT NULL DEFAULT ''"),
+        ("key_points", "TEXT NULL" if is_mysql else "TEXT NOT NULL DEFAULT '[]'"),
+        ("follow_ups", "TEXT NULL" if is_mysql else "TEXT NOT NULL DEFAULT '[]'"),
+    )
+    for column, ddl in bq_columns:
+        if column not in bq_cols:
+            conn.execute(f"ALTER TABLE bank_questions ADD COLUMN {column} {ddl}")
+
+    _migrate_unified_scoring(conn)
+    _ensure_syllabus_schema(conn)
+    _ensure_home_banners_table(conn)
+
+
+def _ensure_home_banners_table(conn: db.Connection) -> None:
+    """为旧库幂等补建首页广告 Banner 表（新库由 SCHEMA 已建好，直接跳过）。"""
+    if "home_banners" in _table_names(conn):
+        return
+    if db.backend() == "mysql":
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS home_banners ("
+            "`id` INT UNSIGNED NOT NULL AUTO_INCREMENT, "
+            "`slot_id` VARCHAR(64) NOT NULL DEFAULT 'home_top_slot', "
+            "`name` VARCHAR(100) NOT NULL, "
+            "`image_url` VARCHAR(512) NOT NULL, "
+            "`title` VARCHAR(200) NOT NULL DEFAULT '', "
+            "`subtitle` VARCHAR(200) NOT NULL DEFAULT '', "
+            "`cta_text` VARCHAR(50) NOT NULL DEFAULT '', "
+            "`link_url` VARCHAR(512) NOT NULL DEFAULT '', "
+            "`priority` INT NOT NULL DEFAULT 0, "
+            "`status` VARCHAR(16) NOT NULL DEFAULT 'disabled', "
+            "`valid_from` VARCHAR(19) NOT NULL DEFAULT '', "
+            "`valid_to` VARCHAR(19) NOT NULL DEFAULT '', "
+            "`created_by` INT UNSIGNED NOT NULL DEFAULT 0, "
+            "`created_at` VARCHAR(19) NOT NULL, "
+            "`updated_at` VARCHAR(19) NOT NULL, "
+            "PRIMARY KEY (`id`), "
+            "KEY `idx_hb_slot_status` (`slot_id`, `status`, `priority`)"
+            ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci"
+        )
+    else:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS home_banners ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+            "slot_id TEXT NOT NULL DEFAULT 'home_top_slot', "
+            "name TEXT NOT NULL, image_url TEXT NOT NULL, "
+            "title TEXT NOT NULL DEFAULT '', subtitle TEXT NOT NULL DEFAULT '', "
+            "cta_text TEXT NOT NULL DEFAULT '', link_url TEXT NOT NULL DEFAULT '', "
+            "priority INTEGER NOT NULL DEFAULT 0, status TEXT NOT NULL DEFAULT 'disabled', "
+            "valid_from TEXT NOT NULL DEFAULT '', valid_to TEXT NOT NULL DEFAULT '', "
+            "created_by INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL"
+            ")"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_hb_slot_status ON home_banners(slot_id, status, priority)"
+        )
+
+
+def _table_names(conn: db.Connection) -> set[str]:
+    """返回已存在的表名集合（SQLite / MySQL 统一）。"""
+    if db.backend() == "mysql":
+        rows = conn.execute("SHOW TABLES").fetchall()
+        return {str(next(iter(dict(row).values()))) for row in rows}
+    rows = conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+    return {str(row["name"]) for row in rows}
+
+
+# 大纲版本化的字段扩展：MySQL 8.0 不支持 ADD COLUMN IF NOT EXISTS，必须按
+# information_schema / PRAGMA 判断后再执行，保证重复启动幂等。
+_SYLLABUS_COLUMNS = (
+    ("question_banks", "syllabus_id",
+     "ALTER TABLE question_banks ADD COLUMN syllabus_id INT UNSIGNED NULL AFTER category_id",
+     "ALTER TABLE question_banks ADD COLUMN syllabus_id INTEGER"),
+    ("bank_questions", "syllabus_node_id",
+     "ALTER TABLE bank_questions ADD COLUMN syllabus_node_id INT UNSIGNED NULL AFTER bank_id",
+     "ALTER TABLE bank_questions ADD COLUMN syllabus_node_id INTEGER"),
+    ("bank_practice_sessions", "syllabus_id",
+     "ALTER TABLE bank_practice_sessions ADD COLUMN syllabus_id INT UNSIGNED NULL AFTER bank_id",
+     "ALTER TABLE bank_practice_sessions ADD COLUMN syllabus_id INTEGER"),
+    ("bank_practice_sessions", "scope_json",
+     "ALTER TABLE bank_practice_sessions ADD COLUMN scope_json TEXT NULL AFTER question_ids",
+     "ALTER TABLE bank_practice_sessions ADD COLUMN scope_json TEXT NOT NULL DEFAULT ''"),
+)
+
+_SYLLABUS_INDEXES = (
+    ("question_banks", "idx_qb_syllabus", "syllabus_id"),
+    ("bank_questions", "idx_bq_node", "syllabus_node_id"),
+    ("bank_practice_sessions", "idx_bps_syllabus", "syllabus_id"),
+)
+
+_SYLLABUS_FKS = (
+    ("question_banks", "fk_qb_syllabus",
+     "ALTER TABLE question_banks ADD CONSTRAINT fk_qb_syllabus "
+     "FOREIGN KEY (syllabus_id) REFERENCES cert_syllabi (id) ON DELETE SET NULL"),
+    ("bank_questions", "fk_bq_node",
+     "ALTER TABLE bank_questions ADD CONSTRAINT fk_bq_node "
+     "FOREIGN KEY (syllabus_node_id) REFERENCES syllabus_nodes (id) ON DELETE SET NULL"),
+)
+
+
+def _ensure_syllabus_schema(conn: db.Connection) -> None:
+    """为旧库补齐 v1.2 大纲相关的字段、索引与外键（幂等）。
+
+    三张新表已由建表脚本的 ``CREATE TABLE IF NOT EXISTS`` 建好，这里只处理
+    旧表缺列的情况：按列名判断后再 ALTER；MySQL 额外补索引与外键，SQLite
+    只补列与索引（SQLite 无法用 ALTER 追加外键，且外键约束不影响业务行为）。
+    """
+    is_mysql = db.backend() == "mysql"
+    for table, column, mysql_ddl, sqlite_ddl in _SYLLABUS_COLUMNS:
+        if column not in _column_names(conn, table):
+            conn.execute(mysql_ddl if is_mysql else sqlite_ddl)
+    for table, index_name, column in _SYLLABUS_INDEXES:
+        if is_mysql:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM information_schema.STATISTICS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ?",
+                (table, index_name),
+            ).fetchone()
+            if not int(row["n"]):
+                conn.execute(f"ALTER TABLE {table} ADD KEY {index_name} ({column})")
+        else:
+            conn.execute(f"CREATE INDEX IF NOT EXISTS {index_name} ON {table}({column})")
+    if is_mysql:
+        for table, name, ddl in _SYLLABUS_FKS:
+            row = conn.execute(
+                "SELECT COUNT(*) AS n FROM information_schema.REFERENTIAL_CONSTRAINTS "
+                "WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = ?",
+                (name,),
+            ).fetchone()
+            if not int(row["n"]):
+                try:
+                    conn.execute(ddl)
+                except db.DatabaseError:
+                    pass  # 极端脏数据下先跳过，下次启动重试
+
+
+def _migrate_unified_scoring(conn: db.Connection) -> None:
+    """把历史分值与规则统一到「答对 1 题得 1 分、答错 0 分」的计分规则。
+
+    幂等：只纠正仍带有旧口径特征的数据，已经符合新规则时不做任何写入。
+
+    - 考试规则 / 题库：满分统一等于总题数；旧版按比例折算的满分（如 75 题
+      满分 100、80 分合格）按原及格比例换算为 75 分 / 60 分合格。
+    - 每日答题成绩（`quiz_records` / `user_honors`）：旧版每题 10 分改为
+      答对题数（`score == correct`）。
+    - 模拟考场次与积分流水：成绩、积分改为答对题数，并同步学习进度。
+    - 只要发生过纠正，就按新的成绩与积分重建 `rankings`（日 / 周 / 月榜）。
+    """
+    changed = 0
+
+    # 1) 考试规则满分归一到总题数
+    rows = conn.execute(
+        "SELECT id, total_questions, total_score, pass_score FROM exam_rules "
+        "WHERE total_questions > 0 AND ABS(total_score - total_questions) > 0.01"
+    ).fetchall()
+    for row in rows:
+        total = int(row["total_questions"])
+        old_total = float(row["total_score"] or 0)
+        ratio = (float(row["pass_score"] or 0) / old_total) if old_total else 0
+        conn.execute(
+            "UPDATE exam_rules SET total_score = ?, pass_score = ?, "
+            "score_per_question = 1 WHERE id = ?",
+            (float(total), round(ratio * total, 2), int(row["id"])),
+        )
+        changed += 1
+
+    # 2) 题库满分归一到总题数（面试题库没有及格线，及格分固定为 0）
+    rows = conn.execute(
+        "SELECT id, bank_mode, total_questions, total_score, pass_score "
+        "FROM question_banks WHERE total_questions > 0 AND "
+        "(ABS(total_score - total_questions) > 0.01 OR ABS(score_per_question - 1) > 0.001)"
+    ).fetchall()
+    for row in rows:
+        total = int(row["total_questions"])
+        if (row["bank_mode"] or "exam") == "interview":
+            pass_score = 0.0
+        else:
+            old_total = float(row["total_score"] or 0)
+            ratio = (float(row["pass_score"] or 0) / old_total) if old_total else 0
+            pass_score = round(ratio * total, 2)
+        conn.execute(
+            "UPDATE question_banks SET total_score = ?, pass_score = ?, "
+            "score_per_question = 1 WHERE id = ?",
+            (float(total), pass_score, int(row["id"])),
+        )
+        changed += 1
+
+    # 3) 每日答题旧成绩：每题 10 分（score = correct × 10）改为答对题数
+    cur = conn.execute(
+        "UPDATE quiz_records SET score = correct WHERE "
+        "ABS(score - correct) > 0.001 AND ABS(score - correct * 10) < 0.01"
+    )
+    changed += int(cur.rowcount or 0)
+    cur = conn.execute(
+        "UPDATE user_honors SET score = correct WHERE "
+        "ABS(score - correct) > 0.001 AND ABS(score - correct * 10) < 0.01"
+    )
+    changed += int(cur.rowcount or 0)
+
+    # 4) 模拟考场次：成绩统一为答对题数，并同步学习进度
+    cur = conn.execute(
+        "UPDATE bank_practice_sessions SET score = correct "
+        "WHERE status = 'submitted' AND ABS(score - correct) > 0.01"
+    )
+    session_changed = int(cur.rowcount or 0)
+    if session_changed:
+        conn.execute(
+            "UPDATE bank_practice_progress SET "
+            "best_score = COALESCE((SELECT MAX(s.score) FROM bank_practice_sessions s "
+            "  WHERE s.user_id = bank_practice_progress.user_id "
+            "  AND s.bank_id = bank_practice_progress.bank_id AND s.status = 'submitted'), 0), "
+            "last_score = COALESCE((SELECT s.score FROM bank_practice_sessions s "
+            "  WHERE s.id = bank_practice_progress.last_session_id), 0)"
+        )
+        changed += session_changed
+
+    # 5) 模拟考积分流水：积分 / 成绩改为答对题数（积分 = 成绩）
+    rows = conn.execute(
+        "SELECT a.id, a.points, a.score AS award_score, s.correct, s.score AS session_score "
+        "FROM bank_exam_awards a JOIN bank_practice_sessions s ON s.id = a.session_id"
+    ).fetchall()
+    for row in rows:
+        new_points = int(row["correct"] or 0)
+        new_score = float(row["session_score"] or 0)
+        if abs(float(row["points"] or 0) - new_points) > 0.01 or \
+                abs(float(row["award_score"] or 0) - new_score) > 0.01:
+            conn.execute(
+                "UPDATE bank_exam_awards SET points = ?, score = ? WHERE id = ?",
+                (new_points, new_score, int(row["id"])),
+            )
+            changed += 1
+
+    if changed:
+        _rebuild_rankings(conn)
+
+
+def _rebuild_rankings(conn: db.Connection) -> None:
+    """按最新成绩（每日答题 + 模拟考积分）重建日 / 周 / 月榜。"""
+    daily: dict[tuple[int, str], dict] = {}
+
+    def add_event(user_id: int, when: str, score: float, points: int) -> None:
+        day = str(when or "")[:10]
+        if not day:
+            return
+        bucket = daily.setdefault((int(user_id), day), {"points": 0, "count": 0, "best": 0.0})
+        bucket["points"] += int(points)
+        bucket["count"] += 1
+        bucket["best"] = max(bucket["best"], float(score))
+
+    for row in conn.execute(
+        "SELECT user_id, finished_at, score FROM quiz_records WHERE finished_at <> ''"
+    ).fetchall():
+        add_event(row["user_id"], row["finished_at"], float(row["score"] or 0),
+                  int(row["score"] or 0))
+    for row in conn.execute(
+        "SELECT user_id, earned_date, points, score FROM bank_exam_awards"
+    ).fetchall():
+        add_event(row["user_id"], row["earned_date"], float(row["score"] or 0),
+                  int(row["points"] or 0))
+
+    conn.execute("DELETE FROM rankings")
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    def period_keys(day: str) -> list[tuple[str, str]]:
+        try:
+            d = date.fromisoformat(day)
+        except ValueError:
+            return []
+        iso = d.isocalendar()
+        return [
+            ("day", day),
+            ("week", f"{iso[0]}-W{iso[1]:02d}"),
+            ("month", f"{d.year}-{d.month:02d}"),
+        ]
+
+    totals: dict[tuple[str, str, int], dict] = {}
+    for (user_id, day), bucket in daily.items():
+        for period_type, key in period_keys(day):
+            item = totals.setdefault(
+                (period_type, key, user_id),
+                {"points": 0, "count": 0, "best": 0.0},
+            )
+            item["points"] += bucket["points"]
+            item["count"] += bucket["count"]
+            item["best"] = max(item["best"], bucket["best"])
+    for (period_type, key, user_id), item in totals.items():
+        conn.execute(
+            "INSERT INTO rankings (period_type, period_key, user_id, points, "
+            "quiz_count, best_score, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (period_type, key, user_id, int(item["points"]), int(item["count"]),
+             int(round(item["best"])), now),
+        )
 
 
 def migrate_legacy_admins(conn: db.Connection) -> int:

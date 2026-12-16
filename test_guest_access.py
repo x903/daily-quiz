@@ -80,13 +80,16 @@ try:
     # ---------------------------------------------------------------- 1) 公开浏览
     anon = app.test_client()
     public_pages = [
-        "/", "/ranking", "/api/ranking",
+        "/", "/api/ranking",
         "/cert/aliyun", "/cert/huawei/datacom/hcip", "/cert/aws/cloud-practitioner",
         f"/date/{DATE}", "/daily-quiz", "/api/cert/tree", "/sitemap.xml",
     ]
     for url in public_pages:
         code = anon.get(url).status_code
         assert code == 200, f"{url} 应公开可访问，实际 {code}"
+    # v2.3：老 /ranking 302 回首页榜单锚点
+    rank_resp = anon.get("/ranking")
+    assert rank_resp.status_code == 302 and "#syl-rank" in rank_resp.headers["Location"]
     # 旧地址 301 到新结构
     for old, target in (("/certification", "/cert/aliyun"), ("/practice", "/")):
         resp = anon.get(old)

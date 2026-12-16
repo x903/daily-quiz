@@ -4,12 +4,12 @@
     <div>
         <span class="eyebrow">RANKING</span>
         <h1>认证题库排行榜</h1>
-        <p class="cert-hero-sub">每日答题与模拟考都会累计积分（模拟考按正确率 ×2 计分，同一题库每天只计一次），自动计入日榜、周榜与月榜。当前展示：<b>{{ labels[period] }}</b>（{{ period_key }}）。</p>
+        <p class="cert-hero-sub">每日答题与模拟考都会累计积分（答对 1 题得 1 分、答错得 0 分；模拟考同一题库每天只计一次），自动计入日榜、周榜与总榜。当前展示：<b>{{ labels[period] }}</b>（{{ period_key }}）。</p>
     </div>
     <div class="rank-tabs rank-tabs-lg">
-        {% for key, label in labels.items() %}
+        {% for key in ['day', 'week', 'total'] %}
         <a href="{{ url_for('site.ranking_page', period=key) }}"
-           class="{% if period == key %}active{% endif %}">{{ label }}</a>
+           class="{% if period == key %}active{% endif %}">{{ labels[key] }}</a>
         {% endfor %}
     </div>
 </section>
@@ -23,6 +23,7 @@
             <div class="my-rank-copy">
                 <b>我的{{ labels[period] }}排名</b>
                 <span class="muted">积分 {{ me.points }} · 答题 {{ me.quiz_count }} 次 · 最高 {{ me.best_score }} 分</span>
+                <span class="muted">{% if me.is_first %}{% if me.lead_over_next %}领先第 2 名 {{ me.lead_over_next }} 分{% else %}暂时领先全场{% endif %}{% else %}距上一名还差 {{ me.gap_to_prev }} 分{% endif %}</span>
             </div>
             {% else %}
             <div class="my-rank-no">—</div>
@@ -82,7 +83,8 @@
             <h3>积分规则</h3>
             <ul class="rule-list">
                 <li>每次随机 <b>10 道题</b></li>
-                <li>答对一题 <b>10 分</b>，满分 <b>100 分</b></li>
+                <li>答对一题 <b>1 分</b>，答错 0 分，满分 <b>10 分</b></li>
+                <li>模拟考同样每题 1 分，满分等于题量</li>
                 <li>积分同时累加到日 / 周 / 月榜</li>
                 <li>同一认证可反复练习，积分累加</li>
             </ul>

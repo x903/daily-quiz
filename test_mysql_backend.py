@@ -85,6 +85,7 @@ def main() -> None:
             "questions", "quiz_records", "user_honors", "rankings",
             "daily_sets", "daily_records", "wrong_questions", "points_ledger",
             "sms_codes", "email_tokens", "bank_exam_awards",
+            "question_banks", "bank_questions", "interview_ratings",
         }
         assert expected.issubset(tables), f"缺少表：{expected - tables}"
 
@@ -92,6 +93,21 @@ def main() -> None:
         for col in ("vendor_slug", "direction_slug", "level_slug", "path_slug",
                     "cert_name", "seo_title", "status"):
             assert col in cols, f"cert_categories 缺少字段 {col}"
+        # 面试题库：bank_mode + 三道答案列 + 自评表（含外键与唯一键）
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(question_banks)").fetchall()}
+        assert "bank_mode" in cols, "question_banks 缺少 bank_mode"
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(bank_questions)").fetchall()}
+        for col in ("answer_md", "key_points", "follow_ups"):
+            assert col in cols, f"bank_questions 缺少字段 {col}"
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(interview_ratings)").fetchall()}
+        for col in ("user_id", "question_id", "bank_id", "rating", "rating_count",
+                    "last_rated_at", "next_review_at"):
+            assert col in cols, f"interview_ratings 缺少字段 {col}"
+        ir_idx = {r["INDEX_NAME"] for r in c.execute(
+            "SELECT INDEX_NAME FROM information_schema.STATISTICS "
+            "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'interview_ratings'"
+        ).fetchall()}
+        assert "uk_ir_user_question" in ir_idx, f"interview_ratings 缺少唯一键：{ir_idx}"
         cols = {r["name"] for r in c.execute("PRAGMA table_info(cert_intros)").fetchall()}
         for col in ("category_id", "positioning", "audience", "exam_topics", "advice", "source"):
             assert col in cols, f"cert_intros 缺少字段 {col}"
@@ -133,7 +149,7 @@ def main() -> None:
 
         cats = c.execute("SELECT COUNT(*) AS n FROM cert_categories").fetchone()["n"]
         intros = c.execute("SELECT COUNT(*) AS n FROM cert_intros").fetchone()["n"]
-        assert cats >= 34 and intros >= 34, f"目录未播种：{cats} 分类 / {intros} 介绍"
+        assert cats >= 46 and intros >= 46, f"目录未播种：{cats} 分类 / {intros} 介绍"
         fk_count = c.execute(
             "SELECT COUNT(*) AS n FROM information_schema.KEY_COLUMN_USAGE "
             "WHERE TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_NAME IS NOT NULL"
@@ -261,13 +277,13 @@ def main() -> None:
     })
     assert r.status_code == 200, r.get_json()
     result = r.get_json()["data"]
-    assert result["score"] == 100 and result["correct"] == 10 and result["accuracy"] == 1.0
+    assert result["score"] == 10 and result["correct"] == 10 and result["accuracy"] == 1.0
 
     uid = models.get_user_by_username(TEST_USER)["id"]
     for period in ("day", "week", "month"):
         rows = bank.top_ranking(period, 100)
         me = next((x for x in rows if x["user_id"] == uid), None)
-        assert me and me["points"] == 100 and me["quiz_count"] == 1, period
+        assert me and me["points"] == 10 and me["quiz_count"] == 1, period
     assert client.get("/ranking").status_code == 200
     assert client.get("/profile").status_code == 200
     assert client.get("/honors", follow_redirects=False).status_code == 301

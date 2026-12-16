@@ -8,6 +8,7 @@
     GET  /api/practice/banks                       题库列表（公开，带当前用户进度）
     GET  /api/practice/banks/<slug>                题库详情（公开）
     POST /api/practice/banks/<slug>/start          开始 / 继续练习（登录）
+    POST /api/practice/sessions                    创建场次：scope.type=syllabus 按大纲组卷（登录）
     GET  /api/practice/sessions/<token>            恢复练习（登录）
     POST /api/practice/sessions/<token>/answer     保存单题作答（登录）
     POST /api/practice/sessions/<token>/submit     交卷判分（登录）
@@ -99,6 +100,50 @@ def start(slug: str):
     return practice_bank.start_session(_user_id(), bank, restart=restart)
 
 
+@bp.route("/sessions", methods=["POST"])
+@security.api_user_required
+@api_action
+def create_session():
+    """创建练习场次（v1.2）。
+
+    带 ``scope.type=syllabus`` 时按大纲组卷：``syllabus.resolve_scope`` 解析范围、
+    分题、余量回填后落库，返回 ``{"session": {...}}``；不传 scope 或 type=bank
+    时走原题库逻辑（``bank`` / ``slug`` / ``bank_id`` 定位题库）。
+    """
+    payload = request.get_json(silent=True) or {}
+    scope = payload.get("scope")
+    if scope is None and str(payload.get("type") or "").strip().lower() == "syllabus":
+        scope = payload
+    if scope is not None and not isinstance(scope, dict):
+        raise practice_bank.PracticeError("scope 参数格式不正确", 400, "BAD_SCOPE")
+    scope_type = "bank"
+    if isinstance(scope, dict):
+        scope_type = str(scope.get("type") or "bank").strip().lower()
+    if scope is not None and scope_type == "syllabus":
+        cert_path = str(payload.get("cert_path") or scope.get("cert_path") or "").strip()
+        session = practice_bank.create_scoped_session(_user_id(), scope, cert_path=cert_path)
+        return {"session": session}
+    if scope_type not in ("bank", ""):
+        raise practice_bank.PracticeError("不支持的组卷类型", 400, "BAD_SCOPE")
+
+    slug = str(
+        payload.get("bank") or payload.get("slug") or payload.get("bank_slug") or ""
+    ).strip()
+    bank = None
+    if slug:
+        bank = _published(slug)
+    elif payload.get("bank_id"):
+        try:
+            bank = practice_bank.get_bank(int(payload.get("bank_id")), by_id=True)
+        except (TypeError, ValueError):
+            bank = None
+        if not bank or bank.get("status") == "draft":
+            raise practice_bank.PracticeError("题库不存在或尚未发布", 404, "NOT_FOUND")
+    if not bank:
+        raise practice_bank.PracticeError("缺少 scope 或题库标识", 400, "BAD_SCOPE")
+    return practice_bank.start_session(_user_id(), bank, restart=bool(payload.get("restart")))
+
+
 @bp.route("/sessions/<token>", methods=["GET"])
 @security.api_user_required
 @api_action
@@ -140,4 +185,9 @@ def result(token: str):
     session = practice_bank.get_session(_user_id(), token)
     if session.get("status") != "submitted":
         raise practice_bank.PracticeError("本场练习尚未交卷", 409, "NOT_SUBMITTED")
-    return {"result": session.get("result"), "bank": session.get("bank")}
+    return {
+        "result": session.get("result"),
+        "bank": session.get("bank"),
+        "syllabus_id": session.get("syllabus_id") or 0,
+        "scope_json": session.get("scope_json") or {},
+    }

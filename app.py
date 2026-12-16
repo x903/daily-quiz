@@ -52,6 +52,7 @@ import bank
 import captcha
 import csrf
 import db
+import interview_api
 import leaderboard
 import models
 import navigation
@@ -168,6 +169,8 @@ app.register_blueprint(account_api.bp)
 app.register_blueprint(auth_api.bp)
 # 自由练习：题库列表 / 模拟答题 / 交卷解析
 app.register_blueprint(practice_api.bp)
+# 运维面试题库：方向 / 题目 / 答案展开 / 自评 / 进度
+app.register_blueprint(interview_api.bp)
 # 全局 CSRF 防护：校验 Origin / Referer / Sec-Fetch-Site，覆盖表单与 JSON 两类写请求
 csrf.init_app(app)
 

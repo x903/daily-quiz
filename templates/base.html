@@ -40,11 +40,15 @@
 <body>
     <header class="topbar">
         <div class="topbar-inner">
-            <a class="brand" href="{{ url_for('index') }}"><span class="brand-mark">证</span>认证题库网</a>
+            <a class="brand" href="{{ url_for('index') }}" title="认证题库网 · 一题一分，每天更进一步">
+                <span class="brand-mark brand-mark-progress" aria-hidden="true"><i></i><i></i><i></i><b>✓</b></span>
+                <span class="brand-text">认证题库网<small>一题一分，每天更进一步</small></span>
+            </a>
             <nav class="nav">
                 {# 未登录也可浏览全部公开内容，只有答题动作才要求登录 #}
                 <a href="{{ url_for('index') }}" class="{% if request.path == '/' %}is-current{% endif %}">首页</a>
                 <a href="{{ url_for('site.daily_quiz_page') }}" class="{% if request.path.startswith('/daily-quiz') %}is-current{% endif %}">每日答题</a>
+                <a href="{{ url_for('site.interview_index_page') }}" class="{% if request.path.startswith('/interview') %}is-current{% endif %}">面试题库</a>
                 {# 模拟题库直接挂在各认证详情页，不再单列「自由练习」入口 #}
                 {# 排行榜、错题本只作为个人中心内的入口，不占用全站导航 #}
                 {# 厂商三级菜单：厂商 → 方向 → 认证（单级方向直接是认证链接） #}
@@ -111,14 +115,16 @@
 
     <footer class="footer">
         <div class="footer-inner">
-            <span>认证题库网 · 阿里云 / 华为 / AWS / 思科认证题库与每日刷题</span>
+            <span>认证题库网 · 一题一分，每天更进一步 · 阿里云 / 华为 / AWS / 思科 / Kubernetes / 红帽认证题库与运维面试题</span>
             <span class="footer-links">
                 <a href="{{ url_for('site.daily_quiz_page') }}">每日答题</a>
-                <a href="{{ url_for('site.ranking_page') }}">排行榜</a>
+                <a href="{{ url_for('site.interview_index_page') }}">面试题库</a>
                 <a href="{{ url_for('site.vendor_page', vendor_slug='aliyun') }}">阿里云认证</a>
                 <a href="{{ url_for('site.vendor_page', vendor_slug='huawei') }}">华为认证</a>
                 <a href="{{ url_for('site.vendor_page', vendor_slug='aws') }}">AWS 认证</a>
                 <a href="{{ url_for('site.vendor_page', vendor_slug='cisco') }}">思科认证</a>
+                <a href="{{ url_for('site.vendor_page', vendor_slug='linuxfoundation') }}">Linux 基金会认证</a>
+                <a href="{{ url_for('site.vendor_page', vendor_slug='redhat') }}">红帽认证</a>
             </span>
         </div>
     </footer>

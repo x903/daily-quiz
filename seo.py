@@ -41,6 +41,9 @@ _NOINDEX_FOLLOW_PREFIXES = (
 def robots_for_path(path: str) -> str:
     """按路径给出 robots 策略，页面 meta 与响应头共用同一套规则。"""
     value = path or "/"
+    # 面试刷题页需要登录且不属于公开内容：不收录、不传递权重
+    if value.startswith("/interview/") and value.rstrip("/").endswith("/practice"):
+        return "noindex,nofollow"
     if value.startswith(_NOINDEX_PREFIXES):
         return "noindex,nofollow"
     if value.startswith(_NOINDEX_FOLLOW_PREFIXES):

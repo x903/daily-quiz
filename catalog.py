@@ -7,10 +7,11 @@
 - 认证分类与介绍的初始化播种（models.init_db → bank.sync_catalog）
 
 数据结构约定：
-    vendor      {slug, name, short, tagline, intro, keywords}
+    vendor      {slug, name, short, kind, tagline, intro, keywords}
+                kind = cert（认证厂商，默认）/ quiz（题库类，如运维面试题库）
     direction   {slug, name, summary, audience, topics, advice, difficulty,
                  cert, exam_code, levels[]}
-    level       {slug, name, cert, exam_code, difficulty,
+    level       {slug, name, cert, exam_code, difficulty, prerequisite,
                  positioning / audience / topics / advice 可覆盖方向级默认值}
 
 方向若没有 levels，则方向本身即为一个认证（如阿里云ACA、AWS Cloud Practitioner、思科CCNA），
@@ -544,6 +545,175 @@ VENDORS: tuple[dict, ...] = (
             },
         ),
     },
+    {
+        "slug": "linuxfoundation",
+        "name": "Linux 基金会认证",
+        "short": "Linux 基金会",
+        "kind": "cert",
+        "tagline": "Kubernetes 官方认证体系：CKA / CKS / CKAD",
+        "intro": "Linux 基金会下的 CNCF 认证是 Kubernetes 岗位最通用的能力凭证。"
+                 "CKA 验证集群运维能力，CKS 验证云原生安全能力，CKAD 验证应用开发能力，"
+                 "三者均为纯实操考试，在 2 小时内于真实集群上完成十余个任务。",
+        "keywords": "CKA认证,CKS认证,CKAD认证,CKA题库,CKS题库,CKAD题库,Kubernetes认证,CNCF认证",
+        "directions": (
+            {
+                "slug": "kubernetes",
+                "name": "Kubernetes 认证",
+                "difficulty": "进阶",
+                "summary": "覆盖 CKA、CKS、CKAD 三条路径，均以真实集群实操考核。",
+                "audience": "Kubernetes 运维、SRE、平台工程师，以及准备从传统运维转向云原生的工程师。",
+                "topics": "集群安装与升级、工作负载与调度、服务与网络、存储、故障排查、"
+                          "集群加固、供应链与运行时安全、应用部署与可观测性。",
+                "advice": "官方大纲的权重就是复习顺序：排障与工作负载占分最高，先把手练熟再刷题。"
+                          "选择题只能验证知识点，动手能力必须靠自己的实验集群。",
+                "levels": (
+                    {
+                        "slug": "cka",
+                        "name": "Kubernetes 管理员",
+                        "cert": "CKA（Certified Kubernetes Administrator）",
+                        "exam_code": "CKA",
+                        "difficulty": "进阶",
+                        "positioning": "面向承担 Kubernetes 集群日常运维职责的工程师，"
+                                       "考核集群架构、工作负载、网络存储与故障排查的实际操作能力。",
+                        "topics": "集群架构与安装升级、etcd 备份恢复、工作负载与调度、"
+                                  "Service 与 Ingress、持久化存储、RBAC、日志与监控、故障排查。",
+                        "advice": "考试为 2 小时纯实操，及格线 66%。练习重点是把 kubeadm、"
+                                  "etcdctl、kubectl 的高频命令练到不用查文档。",
+                    },
+                    {
+                        "slug": "cks",
+                        "name": "Kubernetes 安全专家",
+                        "cert": "CKS（Certified Kubernetes Security Specialist）",
+                        "exam_code": "CKS",
+                        "difficulty": "高级",
+                        "positioning": "面向云原生安全与平台安全岗位，考核集群加固、"
+                                       "微服务最小权限、供应链安全与运行时威胁检测。",
+                        "topics": "集群组件加固、最小权限 RBAC、NetworkPolicy、Secret 管理、"
+                                  "镜像扫描与准入控制、Pod 安全标准、运行时检测（Falco）、审计日志。",
+                        "advice": "报考需先持有有效期内的 CKA。考试同为 2 小时实操，"
+                                  "及格线 67%，难度明显高于 CKA，建议先有半年以上集群运维经验。",
+                        "prerequisite": "cka",
+                    },
+                    {
+                        "slug": "ckad",
+                        "name": "Kubernetes 应用开发",
+                        "cert": "CKAD（Certified Kubernetes Application Developer）",
+                        "exam_code": "CKAD",
+                        "difficulty": "进阶",
+                        "positioning": "面向在 Kubernetes 上设计、构建与部署应用的开发者。",
+                        "topics": "应用设计与构建、部署与滚动更新、配置与 Secret、"
+                                  "可观测性、Service 与网络、多容器 Pod 模式。",
+                        "advice": "考试 2 小时纯实操，及格线 66%。应用开发岗位不考集群搭建，"
+                                  "重点是 YAML 熟练度：多容器 Pod、探针、ConfigMap/Secret 注入、"
+                                  "Job/CronJob 与滚动更新，练到不看文档能写完。",
+                    },
+                ),
+            },
+        ),
+    },
+    {
+        "slug": "redhat",
+        "name": "红帽认证",
+        "short": "红帽",
+        "kind": "cert",
+        "tagline": "RHCSA → RHCE → RHCA，企业 Linux 运维最经典的能力路径",
+        "intro": "红帽认证以纯实操考试著称，考试环境为真实的 RHEL 系统，"
+                 "全程无选择题。RHCSA 是系统管理员门槛，RHCE 转向 Ansible 自动化，"
+                 "RHCA 需要在 RHCE 基础上再通过五门专业课。",
+        "keywords": "红帽认证,RHCSA题库,RHCE题库,RHCA题库,RHCA,红帽认证工程师,RHEL",
+        "directions": (
+            {
+                "slug": "rhel",
+                "name": "红帽企业 Linux",
+                "difficulty": "进阶",
+                "summary": "RHEL 体系下的三级认证路径：系统管理员、自动化工程师、架构师。",
+                "audience": "企业 Linux 运维、系统管理员、自动化运维工程师，以及需要 RHEL 能力证明的求职者。",
+                "topics": "文件系统与存储、用户与权限、systemd、网络配置、SELinux、firewalld、"
+                          "Podman 容器、Ansible 自动化。",
+                "advice": "红帽考试不给选择题，全部是给一台机器让你按要求配置并通过校验脚本。"
+                          "选择题练习只解决「知道怎么做」，动手必须自己装虚拟机练。",
+                "levels": (
+                    {
+                        "slug": "rhcsa",
+                        "name": "红帽系统管理员",
+                        "cert": "RHCSA（Red Hat Certified System Administrator）",
+                        "exam_code": "EX200",
+                        "difficulty": "进阶",
+                        "positioning": "验证在 RHEL 环境中完成日常系统管理任务的能力，"
+                                       "包括存储、权限、服务、网络与容器基础。",
+                        "topics": "基础命令与文本处理、文件系统与 LVM、用户组与权限（含 ACL）、"
+                                  "systemd 服务管理、网络与主机名、SELinux、firewalld、"
+                                  "软件包管理、Podman 容器、启动故障排查。",
+                        "advice": "考试 3 小时，满分 300 分，210 分及格。所有任务必须重启后仍然生效，"
+                                  "忘记 enable 服务是最常见的失分点。",
+                    },
+                    {
+                        "slug": "rhce",
+                        "name": "红帽自动化工程师",
+                        "cert": "RHCE（Red Hat Certified Engineer）",
+                        "exam_code": "EX294",
+                        "difficulty": "高级",
+                        "positioning": "在 RHCSA 基础上验证用 Ansible 完成规模化自动化运维的能力。",
+                        "topics": "Ansible 安装与配置、inventory 与 ad-hoc、Playbook 编写、"
+                                  "变量与事实、模板与循环、条件与处理器、角色与集合、"
+                                  "Ansible Vault、错误处理与幂等性。",
+                        "advice": "考试 4 小时，全部为 Ansible 任务。重点是把 playbook 写到幂等，"
+                                  "重复执行不报错才算过。",
+                        "prerequisite": "rhcsa",
+                    },
+                    {
+                        "slug": "rhca",
+                        "name": "红帽认证架构师",
+                        "cert": "RHCA（Red Hat Certified Architect）",
+                        "exam_code": "RHCA",
+                        "difficulty": "高级",
+                        "positioning": "红帽最高级别认证，需在 RHCE 有效期内再通过五门专业课考试。",
+                        "topics": "按所选方向组合五门专业课，常见组合为 OpenShift、"
+                                  "Ansible 高级自动化、Ceph 存储、卫星服务器、性能调优。",
+                        "advice": "不是单场考试，而是 RHCE 有效期内通过五门专业课的累计。"
+                                  "题库按五门课合并覆盖，备考时按自己选择的方向组合重点复习，"
+                                  "注意每门课都有独立的实操环境要求。",
+                    },
+                ),
+            },
+        ),
+    },
+    {
+        "slug": "interview",
+        "name": "运维面试题库",
+        "short": "面试题库",
+        "kind": "quiz",
+        "tagline": "按岗位方向组织的真实面试问答，含参考答案与追问点",
+        "intro": "运维面试考的不是选择题，是你能不能把一件事讲清楚。"
+                 "这里按岗位方向收录真实面试中出现过的问题，每题给出参考答案、"
+                 "关键点与面试官常用追问，看完之后自评掌握程度，系统按薄弱点安排复习。",
+        "keywords": "运维面试题,Linux面试题,Kubernetes面试题,DevOps面试题,SRE面试",
+        "directions": (
+            {"slug": "linux", "name": "Linux 系统运维", "difficulty": "基础",
+             "summary": "进程、内存、磁盘、启动与日常排障。",
+             "topics": "进程与信号、内存与 OOM、磁盘与 inode、开机流程、日志、性能定位（top/iostat/vmstat）。"},
+            {"slug": "k8s", "name": "Kubernetes 云原生", "difficulty": "进阶",
+             "summary": "Pod 生命周期、调度、存储、网络与线上排障。",
+             "topics": "Pod 与控制器、调度与亲和性、Service 与 Ingress、PV/PVC、"
+                       "探针、资源限制、CrashLoopBackOff 类排障。"},
+            {"slug": "cloud", "name": "云平台", "difficulty": "基础",
+             "summary": "阿里云与 AWS 的核心产品、网络规划与成本控制。",
+             "topics": "VPC 与子网、安全组与 NACL、负载均衡、对象存储、"
+                       "托管数据库、弹性伸缩、计费与成本优化。"},
+            {"slug": "network", "name": "网络与排障", "difficulty": "困难",
+             "summary": "从 tcpdump 到 DNS，考的是排查路径而不是背协议。",
+             "topics": "TCP 状态机、抓包分析、路由与策略路由、DNS 解析链路、"
+                       "NAT 与 conntrack、链路与丢包定位。"},
+            {"slug": "devops", "name": "DevOps / CI-CD", "difficulty": "进阶",
+             "summary": "流水线设计、发布策略、回滚与故障应急。",
+             "topics": "Pipeline 设计、制品管理、灰度与蓝绿、回滚方案、"
+                       "配置管理、监控告警、故障复盘。"},
+            {"slug": "db", "name": "数据库运维", "difficulty": "进阶",
+             "summary": "主从、慢查询、备份恢复与容量评估。",
+             "topics": "主从复制、读写分离、慢查询与索引、锁与事务、"
+                       "备份策略与恢复演练、容量与连接数。"},
+        ),
+    },
 )
 
 
@@ -552,6 +722,55 @@ VENDORS: tuple[dict, ...] = (
 # ---------------------------------------------------------------------------
 
 def _make_leaf(vendor: dict, direction: dict, level: Optional[dict]) -> dict:
+    kind = vendor.get("kind", "cert")
+    if kind == "quiz":
+        # 面试题库不是认证：path 仍用 interview/<slug> 以便复用 cert_categories，
+        # 但对外 URL 走独立前缀 /interview/<slug>，不占 /cert。
+        path = f"{vendor['slug']}/{direction['slug']}"
+        url = f"/interview/{direction['slug']}"
+        cert_name = direction.get("cert") or f"{direction['name']}面试题"
+        level_name = ""
+        menu_name = direction["name"]
+        difficulty = direction.get("difficulty") or "进阶"
+        exam_code = direction.get("exam_code", "")
+        summary = direction.get("summary", "")
+        positioning = direction.get("positioning") or summary
+        audience = direction.get("audience", "")
+        topics = direction.get("topics", "")
+        advice = direction.get("advice", "")
+        keywords = ",".join([
+            f"{direction['name']}面试题",
+            f"{direction['name']}面试真题",
+            vendor["name"],
+        ])
+        return {
+            "path": path,
+            "url": url,
+            "kind": kind,
+            "vendor_slug": vendor["slug"],
+            "vendor_name": vendor["name"],
+            "vendor_short": vendor["short"],
+            "direction_slug": direction["slug"],
+            "direction_name": direction["name"],
+            "level_slug": "",
+            "level_name": "",
+            "menu_name": menu_name,
+            "name": cert_name,
+            "cert_name": cert_name,
+            "exam_code": exam_code,
+            "difficulty": difficulty,
+            "summary": summary,
+            "positioning": positioning,
+            "audience": audience,
+            "topics": topics,
+            "advice": advice,
+            "prerequisite": "",
+            "keywords": keywords,
+            "seo_title": f"{direction['name']}面试题与参考答案 - 认证题库网",
+            "seo_description": (summary or positioning)[:110],
+            "source": "",
+        }
+
     slug_parts = [vendor["slug"], direction["slug"]]
     if level:
         slug_parts.append(level["slug"])
@@ -580,6 +799,7 @@ def _make_leaf(vendor: dict, direction: dict, level: Optional[dict]) -> dict:
     return {
         "path": path,
         "url": f"/cert/{path}",
+        "kind": kind,
         "vendor_slug": vendor["slug"],
         "vendor_name": vendor["name"],
         "vendor_short": vendor["short"],
@@ -597,6 +817,7 @@ def _make_leaf(vendor: dict, direction: dict, level: Optional[dict]) -> dict:
         "audience": audience,
         "topics": topics,
         "advice": advice,
+        "prerequisite": (level or {}).get("prerequisite") or direction.get("prerequisite", ""),
         "keywords": keywords,
         "seo_title": f"{cert_name}题库 - 认证题库网",
         "seo_description": (summary or positioning)[:110],
@@ -605,7 +826,7 @@ def _make_leaf(vendor: dict, direction: dict, level: Optional[dict]) -> dict:
 
 
 def all_leaves() -> list[dict]:
-    """展开全部认证（35 个），保持配置顺序。"""
+    """展开全部叶子（6 个认证厂商 40 个认证 + 面试题库 6 个方向），保持配置顺序。"""
     result: list[dict] = []
     for vendor in VENDORS:
         for direction in vendor["directions"]:
@@ -616,6 +837,34 @@ def all_leaves() -> list[dict]:
                 for level in levels:
                     result.append(_make_leaf(vendor, direction, level))
     return result
+
+
+def cert_vendors() -> list[dict]:
+    """认证厂商（kind='cert'），导航 / 认证频道 / sitemap 的 /cert 部分只消费这里。"""
+    return [v for v in VENDORS if v.get("kind", "cert") == "cert"]
+
+
+def quiz_vendors() -> list[dict]:
+    """题库类厂商（kind='quiz'），目前只有运维面试题库。"""
+    return [v for v in VENDORS if v.get("kind", "cert") == "quiz"]
+
+
+def cert_leaves() -> list[dict]:
+    """全部认证叶子（不含面试题库方向）。"""
+    return [leaf for leaf in all_leaves() if leaf.get("kind", "cert") == "cert"]
+
+
+def interview_leaves() -> list[dict]:
+    """面试题库方向叶子（kind='quiz'），供 /interview 页面与 sync_catalog 使用。"""
+    return [leaf for leaf in all_leaves() if leaf.get("kind") == "quiz"]
+
+
+def get_interview_direction(slug: str) -> Optional[dict]:
+    """按方向 slug 取面试题库方向叶子。"""
+    return next(
+        (leaf for leaf in interview_leaves() if leaf["direction_slug"] == slug),
+        None,
+    )
 
 
 _LEAF_INDEX: Optional[dict[str, dict]] = None
@@ -666,10 +915,12 @@ def is_single_level(vendor_slug: str, direction_slug: str) -> bool:
 
 def home_seo() -> dict:
     return {
-        "title": "认证题库网 - 阿里云、华为、AWS、思科认证题库与每日刷题",
-        "keywords": "认证题库,阿里云题库,华为题库,AWS题库,思科题库,每日刷题,认证考试",
-        "description": "认证题库网提供阿里云 ACA/ACP/ACE、华为 HCIA/HCIP/HCIE、AWS、思科 CCNA/CCNP/CCIE "
-                       "认证介绍与题库练习，每日 10 题随机刷题，积分排行榜与个人备考记录。",
+        "title": "认证题库网 - 阿里云、华为、AWS、思科、Kubernetes 与红帽认证题库",
+        "keywords": "认证题库,阿里云题库,华为题库,AWS题库,思科题库,CKA题库,CKS题库,CKAD题库,"
+                    "RHCSA题库,RHCE题库,运维面试题,每日刷题,认证考试",
+        "description": "认证题库网提供阿里云 ACA/ACP/ACE、华为 HCIA/HCIP/HCIE、AWS、思科 CCNA/CCNP/CCIE、"
+                       "CKA/CKS/CKAD、RHCSA/RHCE/RHCA 认证介绍与题库练习，另有运维面试题库，"
+                       "每日 10 题随机刷题、模拟考试、积分排行榜与个人备考记录。",
         "canonical": "/",
     }
 
@@ -697,9 +948,10 @@ def nav_tree() -> list[dict]:
     """返回「厂商 → 方向 → 认证」三层树，叶子带 url。
 
     单级方向的 children 为空，前端按“可点击的二级项”渲染。
+    面试题库（kind='quiz'）不进「认证库」下拉，由 /interview 独立入口承载。
     """
     tree: list[dict] = []
-    for vendor in VENDORS:
+    for vendor in cert_vendors():
         directions = []
         for direction in vendor["directions"]:
             leaves = direction_leaves(vendor["slug"], direction["slug"])

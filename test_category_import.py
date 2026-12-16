@@ -204,10 +204,10 @@ try:
     # ---------------------------------------------------------------- 8) 幂等播种
     cats_before = len(bank.list_categories())
     models.init_db()
-    assert len(bank.list_categories()) == cats_before == 34, "重复初始化不应重复播种分类"
-    assert len(bank.list_intros()) == 34
+    assert len(bank.list_categories()) == cats_before == 46, "重复初始化不应重复播种分类（40 认证 + 6 面试方向）"
+    assert len(bank.list_intros()) == 46
     assert count_in(ACA_PATH) == 40, "重复初始化不应动题库"
-    print("8) 重复初始化幂等：34 个分类 / 34 条介绍，题库不受影响 ✅")
+    print("8) 重复初始化幂等：46 个分类 / 46 条介绍，题库不受影响 ✅")
 
     # ---------------------------------------------------------------- 9) 历史栏目下线
     assert admin.get("/history").status_code == 404

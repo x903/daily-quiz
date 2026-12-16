@@ -3,7 +3,7 @@
 覆盖：
 1. 后台导入一份试卷后，自动生成一个已发布的模拟题库（题量与试卷一致）；
 2. 每日答题优先从模拟题库抽 10 题（source=bank），不再依赖旧 questions 表；
-3. 判分按题源查对应表，全对 100 分；
+3. 判分按题源查对应表，全对 10 分；
 4. 只有旧题库、没有模拟题库的分类自动回退（source=legacy），仍能答题；
 5. 首页统计与认证树同口径，双写不重复计数。
 """
@@ -96,10 +96,10 @@ def main() -> None:
 
     # ---------------------------------------------------------------- 3) 判分
     result = _grade(cat_id, start, practice_bank.questions_by_ids)
-    assert result["score"] == 100 and result["correct"] == 10, result
+    assert result["score"] == 10 and result["correct"] == 10, result
     assert all(item["is_correct"] for item in result["review"])
     assert all(item["explanation"] for item in result["review"]), "复盘应带解析"
-    print("3) 模拟题库题源判分正确（全对 100 分，逐题带解析）✅")
+    print("3) 模拟题库题源判分正确（全对 10 分，逐题带解析）✅")
 
     # ---------------------------------------------------------------- 4) 旧题库回退
     conn = models.get_conn()
@@ -116,7 +116,7 @@ def main() -> None:
     assert legacy_start["source"] == "legacy", legacy_start
     assert legacy_start["pool_label"] == "本认证题库"
     legacy_result = _grade(legacy_id, legacy_start, bank.questions_by_ids)
-    assert legacy_result["score"] == 100, legacy_result
+    assert legacy_result["score"] == 10, legacy_result
     print("4) 无模拟题库的分类自动回退旧题库，答题与判分正常 ✅")
 
     # ---------------------------------------------------------------- 5) 统计不重复计数

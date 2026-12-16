@@ -217,11 +217,14 @@ def counts_by_path() -> dict[str, int]:
         mapping = {}
         for row in rows:
             mapping[int(row["cert_category_id"])] = int(row["c"])
-        # 模拟题库：通过 question_banks.cert_path 归集到对应认证方向
+        # 模拟题库：通过 question_banks.cert_path 归集到对应认证方向。
+        # 只统计 bank_mode='exam'：面试题库（interview）不算认证题量，
+        # 由 /interview 页面单独聚合。
         brows = conn.execute(
             "SELECT b.cert_path, COUNT(*) AS c FROM bank_questions bq "
             "JOIN question_banks b ON bq.bank_id = b.id "
-            "WHERE bq.status = 'active' AND b.status = 'published' GROUP BY b.cert_path"
+            "WHERE bq.status = 'active' AND b.status = 'published' "
+            "AND b.bank_mode = 'exam' GROUP BY b.cert_path"
         ).fetchall()
         bank_map = {row["cert_path"]: int(row["c"]) for row in brows}
         cats = conn.execute("SELECT id, path_slug FROM cert_categories").fetchall()
@@ -666,7 +669,9 @@ def period_key(period_type: str, when: Optional[date] = None) -> str:
         return f"{iso[0]}-W{iso[1]:02d}"
     if period_type == "month":
         return f"{d.year}-{d.month:02d}"
-    raise ValueError("period_type 必须是 day / week / month")
+    if period_type == "total":
+        return "all"
+    raise ValueError("period_type 必须是 day / week / month / total")
 
 
 def bump_ranking(period_type: str, user_id: int, score: int, quiz_date: str, *,
@@ -674,9 +679,9 @@ def bump_ranking(period_type: str, user_id: int, score: int, quiz_date: str, *,
     """把一次成绩累加到日 / 周 / 月榜（读改写，SQLite / MySQL 通用）。
 
     Args:
-        score: 本次成绩，用于刷新榜单「最高分」。
-        points: 计入榜单的积分，默认等于成绩（每日答题按成绩 1:1 计分，
-            模拟考按成绩 ×2 折算，需显式传入）。
+        score: 本次成绩（答对题数），用于刷新榜单「最高分」。
+        points: 计入榜单的积分，默认等于成绩（每日答题与模拟考统一为
+            答对 1 题得 1 分，无需再乘倍数）。
         conn: 调用方事务连接；传入时不提交也不关闭，用于与判分同事务落库。
 
     `conn` 由调用方传入时复用其事务（模拟考积分与判分同事务提交）。
@@ -715,21 +720,66 @@ def bump_ranking(period_type: str, user_id: int, score: int, quiz_date: str, *,
             conn.close()
 
 
+_LEDGER_TOTALS_CTE = """
+WITH totals AS (
+    SELECT p.user_id AS user_id,
+           SUM(p.points) AS points,
+           COUNT(*) AS quiz_count,
+           MAX(p.correct) AS best_score,
+           MAX(p.created_at) AS updated_at
+    FROM points_ledger p
+    GROUP BY p.user_id
+)
+"""
+# 老库可能只有 rankings 的历史月榜、没有积分流水；此时按月榜聚合作为兼容口径。
+_MONTH_TOTALS_CTE = """
+WITH totals AS (
+    SELECT r.user_id AS user_id,
+           SUM(r.points) AS points,
+           SUM(r.quiz_count) AS quiz_count,
+           MAX(r.best_score) AS best_score,
+           MAX(r.updated_at) AS updated_at
+    FROM rankings r
+    WHERE r.period_type = 'month'
+    GROUP BY r.user_id
+)
+"""
+
+
+def _totals_cte(conn) -> str:
+    has_ledger = conn.execute("SELECT 1 FROM points_ledger LIMIT 1").fetchone()
+    return _LEDGER_TOTALS_CTE if has_ledger else _MONTH_TOTALS_CTE
+
+
 def top_ranking(period_type: str, limit: int = 10, when: Optional[date] = None) -> list[dict]:
     key = period_key(period_type, when)
     conn = _conn()
     try:
-        rows = conn.execute(
-            """
-            SELECT r.user_id, r.points, r.quiz_count, r.best_score, r.updated_at,
-                   u.username, u.nickname
-            FROM rankings r JOIN users u ON u.id = r.user_id
-            WHERE r.period_type = ? AND r.period_key = ?
-            ORDER BY r.points DESC, r.best_score DESC, r.updated_at ASC
-            LIMIT ?
-            """,
-            (period_type, key, int(limit)),
-        ).fetchall()
+        if period_type == "total":
+            rows = conn.execute(
+                _totals_cte(conn) + """
+                SELECT t.user_id, t.points, t.quiz_count, t.best_score, t.updated_at,
+                       u.username, u.nickname
+                FROM totals t JOIN users u ON u.id = t.user_id
+                ORDER BY t.points DESC, t.quiz_count DESC, t.best_score DESC,
+                         t.updated_at ASC, t.user_id ASC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT r.user_id, r.points, r.quiz_count, r.best_score, r.updated_at,
+                       u.username, u.nickname
+                FROM rankings r JOIN users u ON u.id = r.user_id
+                WHERE r.period_type = ? AND r.period_key = ?
+                ORDER BY r.points DESC, r.best_score DESC, r.updated_at ASC,
+                         r.user_id ASC
+                LIMIT ?
+                """,
+                (period_type, key, int(limit)),
+            ).fetchall()
         result = []
         for index, row in enumerate(rows, start=1):
             item = dict(row)
@@ -745,23 +795,93 @@ def user_rank(period_type: str, user_id: int, when: Optional[date] = None) -> Op
     key = period_key(period_type, when)
     conn = _conn()
     try:
-        row = conn.execute(
-            "SELECT points, quiz_count, best_score FROM rankings "
-            "WHERE period_type = ? AND period_key = ? AND user_id = ?",
-            (period_type, key, int(user_id)),
-        ).fetchone()
+        if period_type == "total":
+            row = conn.execute(
+                _totals_cte(conn) + "SELECT * FROM totals WHERE user_id = ?",
+                (int(user_id),),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT points, quiz_count, best_score, updated_at FROM rankings "
+                "WHERE period_type = ? AND period_key = ? AND user_id = ?",
+                (period_type, key, int(user_id)),
+            ).fetchone()
         if not row:
             return None
-        better = conn.execute(
-            "SELECT COUNT(*) AS c FROM rankings WHERE period_type = ? AND period_key = ? "
-            "AND (points > ? OR (points = ? AND best_score > ?))",
-            (period_type, key, row["points"], row["points"], row["best_score"]),
-        ).fetchone()["c"]
+        row = dict(row)
+        points = int(row["points"])
+        quiz_count = int(row["quiz_count"])
+        best_score = int(row["best_score"])
+        updated_at = row.get("updated_at") or ""
+
+        if period_type == "total":
+            better_sql = _totals_cte(conn) + """
+                SELECT COUNT(*) AS c FROM totals
+                WHERE points > ? OR (points = ? AND (
+                    quiz_count > ? OR (quiz_count = ? AND best_score > ?)
+                ))
+            """
+            better = conn.execute(
+                better_sql, (points, points, quiz_count, quiz_count, best_score),
+            ).fetchone()["c"]
+            prev_sql = _totals_cte(conn) + """
+                SELECT points FROM totals
+                WHERE points > ? OR (points = ? AND (
+                    quiz_count > ? OR (quiz_count = ? AND best_score > ?)
+                ))
+                ORDER BY points ASC, quiz_count ASC, best_score ASC, updated_at DESC
+                LIMIT 1
+            """
+            next_sql = _totals_cte(conn) + """
+                SELECT points FROM totals
+                WHERE points < ? OR (points = ? AND (
+                    quiz_count < ? OR (quiz_count = ? AND best_score < ?)
+                ))
+                ORDER BY points DESC, quiz_count DESC, best_score DESC, updated_at ASC
+                LIMIT 1
+            """
+            params = (points, points, quiz_count, quiz_count, best_score)
+        else:
+            better_sql = """
+                SELECT COUNT(*) AS c FROM rankings
+                WHERE period_type = ? AND period_key = ?
+                  AND (points > ? OR (points = ? AND best_score > ?))
+            """
+            better = conn.execute(
+                better_sql, (period_type, key, points, points, best_score),
+            ).fetchone()["c"]
+            prev_sql = """
+                SELECT points FROM rankings
+                WHERE period_type = ? AND period_key = ?
+                  AND (points > ? OR (points = ? AND best_score > ?))
+                ORDER BY points ASC, best_score ASC, updated_at DESC
+                LIMIT 1
+            """
+            next_sql = """
+                SELECT points FROM rankings
+                WHERE period_type = ? AND period_key = ?
+                  AND (points < ? OR (points = ? AND best_score < ?)
+                       OR (points = ? AND best_score = ? AND updated_at > ?))
+                ORDER BY points DESC, best_score DESC, updated_at ASC
+                LIMIT 1
+            """
+            params = (period_type, key, points, points, best_score)
+            next_params = (period_type, key, points, points, best_score,
+                           points, best_score, updated_at)
+
+        rank = int(better) + 1
+        prev = conn.execute(prev_sql, params).fetchone()
+        nxt = conn.execute(next_sql, params if period_type == "total" else next_params).fetchone()
+        gap_to_prev = max(0, int(prev["points"]) - points) if prev else 0
+        lead_over_next = max(0, points - int(nxt["points"])) if nxt else 0
         return {
-            "rank": int(better) + 1,
-            "points": int(row["points"]),
-            "quiz_count": int(row["quiz_count"]),
-            "best_score": int(row["best_score"]),
+            "rank": rank,
+            "points": points,
+            "quiz_count": quiz_count,
+            "best_score": best_score,
+            "gap_to_prev": gap_to_prev,
+            "lead_over_next": lead_over_next,
+            "is_first": rank == 1,
         }
     finally:
         conn.close()
@@ -852,14 +972,15 @@ def badges_for(user_id: int) -> list[dict]:
     conn = _conn()
     try:
         perfect = conn.execute(
-            "SELECT COUNT(*) AS c FROM quiz_records WHERE user_id = ? AND score >= 100",
+            "SELECT COUNT(*) AS c FROM quiz_records "
+            "WHERE user_id = ? AND total > 0 AND correct = total",
             (int(user_id),),
         ).fetchone()["c"]
     finally:
         conn.close()
     defs = [
         ("first_quiz", "初次登场", "完成第一次每日答题", stats["times"] >= 1),
-        ("perfect", "满分王者", "单次答题拿到 100 分", int(perfect) >= 1),
+        ("perfect", "满分王者", "单次答题全部答对", int(perfect) >= 1),
         ("points_500", "积分新星", "累计积分达到 500", stats["points"] >= 500),
         ("points_1000", "千分达人", "累计积分达到 1000", stats["points"] >= 1000),
         ("days_3", "坚持三天", "累计 3 天参与答题", stats["active_days"] >= 3),

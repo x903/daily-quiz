@@ -5,10 +5,17 @@
 """
 from __future__ import annotations
 
-import models
-import auth
-import bank
-import practice_bank
+import sys
+from pathlib import Path
+
+PROJECT = Path(__file__).resolve().parent.parent
+if str(PROJECT) not in sys.path:
+    sys.path.insert(0, str(PROJECT))
+
+import models  # noqa: E402
+import auth  # noqa: E402
+import bank  # noqa: E402
+import practice_bank  # noqa: E402
 
 PROBE = "__audit_probe__"
 
@@ -31,7 +38,7 @@ def main() -> None:
         assert target, "缺少 vpc-architecture 题库"
         print("bank:", target["slug"], target["total_questions"], "题")
 
-        # 第一场：答 80% 且全对 → 正确率 80%，应入账 160 分
+        # 第一场：答 80% 且全对 → 每题 1 分，应入账答对题数（20 题）
         session = practice_bank.start_session(uid, target, restart=True)
         ids = [q["id"] for q in session["questions"]]
         picked = ids[: max(1, int(len(ids) * 0.8))]
@@ -45,14 +52,16 @@ def main() -> None:
             payload["score"], payload["accuracy"], payload["points_awarded"],
             sum(1 for i in payload["items"] if i["revealed"]),
         ))
-        assert payload["points_awarded"] == 160, payload["points_awarded"]
+        expected_points = len(picked)
+        assert payload["points_awarded"] == expected_points, payload["points_awarded"]
 
         row = conn.execute(
             "SELECT points, quiz_count, best_score FROM rankings "
             "WHERE period_type='day' AND user_id = ?", (uid,)).fetchone()
         print("day ranking:", dict(row))
-        assert int(row["points"]) == 160 and int(row["best_score"]) == 80
-        assert bank.user_stats(uid)["points"] == 160
+        assert int(row["points"]) == expected_points
+        assert int(row["best_score"]) == expected_points
+        assert bank.user_stats(uid)["points"] == expected_points
 
         # 第二场同日同题库：不再加分
         session2 = practice_bank.start_session(uid, target, restart=True)
@@ -65,7 +74,7 @@ def main() -> None:
         assert result2["result"]["points_awarded"] == 0
         row = conn.execute(
             "SELECT points FROM rankings WHERE period_type='day' AND user_id = ?", (uid,)).fetchone()
-        assert int(row["points"]) == 160
+        assert int(row["points"]) == expected_points
 
         # 交白卷：不泄答案
         blank = practice_bank.start_session(uid, target, restart=True)

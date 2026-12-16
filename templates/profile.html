@@ -26,7 +26,7 @@
     <div class="profile-actions">
         <a class="btn" href="{{ url_for('site.daily_quiz_page') }}">继续答题</a>
         <a class="btn btn-ghost" href="{{ url_for('wrong_list') }}">错题本</a>
-        <a class="btn btn-ghost" href="{{ url_for('site.ranking_page') }}">排行榜</a>
+        <a class="btn btn-ghost" href="{{ url_for('index') }}#syl-rank">排行榜</a>
     </div>
 </section>
 
@@ -178,8 +178,8 @@
                 </div>
                 <div class="mini-stat">
                     <span>排行榜积分</span>
-                    <b>{{ ranks.month.points if ranks.get('month') else 0 }}<em>分</em></b>
-                    <small>本月</small>
+                    <b>{{ ranks.total.points if ranks.get('total') else 0 }}<em>分</em></b>
+                    <small>累计</small>
                 </div>
                 <div class="mini-stat">
                     <span>平均正确率</span>
@@ -188,9 +188,9 @@
             </div>
 
             <div class="rank-lines">
-                {% for key, label in [('day', '今日排名'), ('week', '本周排名'), ('month', '本月排名')] %}
+                {% for key, label in [('day', '今日排名'), ('week', '本周排名'), ('total', '总榜排名')] %}
                 {% set r = ranks.get(key) %}
-                <a class="rank-line" href="{{ url_for('site.ranking_page') }}?period={{ key }}">
+                <a class="rank-line" href="{{ url_for('index') }}?period={{ key }}#syl-rank">
                     <span>{{ label }}</span>
                     {% if r %}
                     <b>#{{ r.rank }}</b>

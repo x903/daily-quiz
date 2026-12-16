@@ -20,43 +20,124 @@
         return { status: res.status, ok: res.ok, data: data };
     }
 
-    /* ---------------- 首页排行榜切换 ---------------- */
+    /* ---------------- 首页排行榜：三榜切换 + 前3位下拉展开 ---------------- */
     var rankCard = document.getElementById('home-ranking');
     if (rankCard) {
         var listEl = rankCard.querySelector('#rank-list');
+        var meEl = rankCard.querySelector('#rank-me');
+        var moreEl = rankCard.querySelector('#rank-more-btn');
+        var currentPeriod = 'day';
+
+        function applyRankRows(rows) {
+            renderRankRows(listEl, rows, currentPeriod);
+            syncMoreButton(rows.length);
+            collapseRank();
+        }
+
+        function syncMoreButton(rowCount) {
+            if (!moreEl) return;
+            var extra = Math.max(0, rowCount - 3);
+            moreEl.style.display = extra ? '' : 'none';
+            var label = moreEl.querySelector('.rank-more-label') || moreEl.querySelector('span');
+            if (label) label.textContent = '下拉查看完整榜单（还有 ' + extra + ' 名）';
+        }
+
+        function collapseRank() {
+            rankCard.classList.remove('is-expanded');
+            if (moreEl) moreEl.setAttribute('aria-expanded', 'false');
+        }
+
+        if (moreEl) {
+            moreEl.addEventListener('click', function () {
+                var expanded = rankCard.classList.toggle('is-expanded');
+                moreEl.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+            });
+        }
+
         rankCard.querySelectorAll('[data-period]').forEach(function (btn) {
             btn.addEventListener('click', async function () {
-                var period = btn.getAttribute('data-period');
+                currentPeriod = btn.getAttribute('data-period');
                 rankCard.querySelectorAll('[data-period]').forEach(function (b) {
                     b.classList.toggle('active', b === btn);
                     b.setAttribute('aria-selected', b === btn ? 'true' : 'false');
                 });
                 listEl.innerHTML = '<li class="rank-empty">加载中…</li>';
                 try {
-                    var res = await fetch(rankCard.getAttribute('data-endpoint') + '?period=' + period + '&limit=8',
+                    var res = await fetch(rankCard.getAttribute('data-endpoint') + '?period=' + currentPeriod + '&limit=10',
                         { credentials: 'same-origin' });
                     var payload = await res.json();
-                    renderRankRows(listEl, payload.data && payload.data.rows || []);
+                    var data = payload.data || {};
+                    applyRankRows(data.rows || []);
+                    renderRankMe(meEl, data.me, rankCard.getAttribute('data-logged-in') === '1');
+                    if (window.history && window.history.replaceState) {
+                        var url = currentPeriod === 'day' ? '/' : '/?period=' + encodeURIComponent(currentPeriod);
+                        window.history.replaceState({}, '', url);
+                    }
                 } catch (err) {
                     listEl.innerHTML = '<li class="rank-empty">加载失败，请稍后重试</li>';
                 }
             });
         });
+
+        // 初始服务端渲染行的下拉按钮文案
+        syncMoreButton(listEl.querySelectorAll('.rank-item').length);
     }
 
-    function renderRankRows(listEl, rows) {
+    function renderRankRows(listEl, rows, period) {
         if (!rows.length) {
-            listEl.innerHTML = '<li class="rank-empty">本期还没有人答题，来抢第一位吧。</li>';
+            listEl.innerHTML = '<li class="rank-empty">本期还没有人上榜，来抢第一位吧。</li>';
             return;
         }
-        listEl.innerHTML = rows.map(function (row) {
-            return '<li class="rank-item rank-' + row.rank + '">' +
+        listEl.innerHTML = rows.map(function (row, index) {
+            var meta = period === 'total'
+                ? '累计 ' + row.quiz_count + ' 次'
+                : (period === 'week' ? '本周 +' + row.points + ' 分' : '今日 +' + row.points + ' 分');
+            var extra = index >= 3 ? ' rank-extra' : '';
+            var hidden = index >= 3 ? ' hidden' : '';
+            return '<li class="rank-item rank-' + row.rank + extra + '"' + hidden + '>' +
                 '<span class="rank-no">' + row.rank + '</span>' +
                 '<span class="rank-name" title="' + esc(row.display_name) + '">' + esc(row.display_name) + '</span>' +
                 '<span class="rank-points">' + row.points + '<em>分</em></span>' +
-                '<span class="rank-meta">' + row.quiz_count + ' 次 · 最高 ' + row.best_score + '</span>' +
+                '<span class="rank-meta">' + esc(meta) + '</span>' +
                 '</li>';
         }).join('');
+    }
+
+    /* 顶部广告图片加载失败时回退到每日名言，不露出破图 */
+    var slotEl = document.getElementById('home_top_slot');
+    if (slotEl && slotEl.getAttribute('data-slot-type') === 'ad') {
+        var adImg = slotEl.querySelector('.top-slot-ad-img');
+        if (adImg) {
+            adImg.addEventListener('error', function () {
+                fetch('/api/quote/today', { credentials: 'same-origin' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (payload) {
+                        var quote = payload.data || {};
+                        if (!quote.content) { slotEl.style.display = 'none'; return; }
+                        slotEl.setAttribute('data-slot-type', 'quote');
+                        slotEl.innerHTML = '<span class="top-slot-label">每日一句</span>' +
+                            '<div class="top-slot-body"><span class="top-slot-quote-mark" aria-hidden="true">“</span>' +
+                            '<div class="top-slot-quote"><p>' + esc(quote.content) + '</p>' +
+                            '<cite>—— ' + esc(quote.attribution || quote.author || '') + '</cite></div></div>' +
+                            '<span class="top-slot-meta">今日名言 · ' + esc(quote.date || '') + '</span>';
+                    })
+                    .catch(function () { slotEl.style.display = 'none'; });
+            });
+        }
+    }
+
+    function renderRankMe(meEl, me, loggedIn) {
+        if (!meEl) return;
+        if (me) {
+            var detail = me.is_first
+                ? (me.lead_over_next ? '领先第 2 名 ' + me.lead_over_next + ' 分' : '暂时领先全场')
+                : '距上一名还差 ' + me.gap_to_prev + ' 分';
+            meEl.innerHTML = '<b>你：第 ' + me.rank + ' 名 · ' + me.points + ' 分</b><span>' + esc(detail) + '</span>';
+        } else if (loggedIn) {
+            meEl.innerHTML = '<b>你还没有本期积分</b><span>答对 1 题即可上榜</span>';
+        } else {
+            meEl.innerHTML = '<b>登录后查看你的名次</b><span>积极参与每日答题，上榜更有动力</span>';
+        }
     }
 
     /* ---------------- 每日答题 ---------------- */
@@ -151,7 +232,7 @@
             infoEl.innerHTML =
                 '<span>已选：<b>' + esc(currentLeaf.name) + '</b></span>' +
                 '<span>题量：<b>' + currentLeaf.count + '</b> 道</span>' +
-                '<span>本次抽取：<b>10</b> 道 · 每题 <b>10</b> 分</span>';
+                '<span>本次抽取：<b>10</b> 道 · 每题 <b>1</b> 分</span>';
         }
 
         startBtn.addEventListener('click', async function () {
@@ -209,6 +290,20 @@
             return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
         }
 
+        function renderSheet() {
+            var grid = document.getElementById('quiz-sheet-grid');
+            if (!grid || !state.questions.length) return;
+            grid.innerHTML = state.questions.map(function (q, i) {
+                var answered = (state.answers[q.id] || []).length > 0;
+                var cls = i === state.index ? 'is-current' : (answered ? 'is-answered' : '');
+                return '<button type="button" class="' + cls + '" data-jump="' + i + '" ' +
+                    'aria-label="第 ' + (i + 1) + ' 题' + (answered ? '，已作答' : '，未作答') + '">' + (i + 1) + '</button>';
+            }).join('');
+            var answered = state.questions.filter(function (q) { return (state.answers[q.id] || []).length > 0; }).length;
+            var prog = document.getElementById('quiz-sheet-progress');
+            if (prog) prog.textContent = '已答 ' + answered + '/' + state.questions.length;
+        }
+
         function renderQuestion() {
             var q = state.questions[state.index];
             if (!q) return;
@@ -244,6 +339,7 @@
             var isLast = state.index === state.questions.length - 1;
             document.getElementById('quiz-next').hidden = isLast;
             document.getElementById('quiz-submit').hidden = !isLast;
+            renderSheet();
         }
 
         function choose(q, key, input) {
@@ -258,6 +354,21 @@
             document.querySelectorAll('.quiz-option').forEach(function (el) {
                 var inp = el.querySelector('input');
                 el.classList.toggle('checked', inp.checked);
+            });
+            renderSheet();
+        }
+
+        // 答题卡题号点击跳题（事件委托，避免重复绑定）
+        var sheetGrid = document.getElementById('quiz-sheet-grid');
+        if (sheetGrid) {
+            sheetGrid.addEventListener('click', function (e) {
+                var btn = e.target.closest('[data-jump]');
+                if (!btn) return;
+                var target = Number(btn.getAttribute('data-jump'));
+                if (target >= 0 && target < state.questions.length) {
+                    state.index = target;
+                    renderQuestion();
+                }
             });
         }
 
@@ -301,12 +412,14 @@
             document.getElementById('result-correct').textContent = data.correct + '/' + data.total;
             document.getElementById('result-accuracy').textContent = Math.round(data.accuracy * 100) + '%';
             document.getElementById('result-time').textContent = fmtTime(data.duration);
-            document.getElementById('score-ring').style.setProperty('--p', Math.min(100, data.score) + '%');
+            var total = Number(data.total) || 10;
+            var ratio = total > 0 ? (Number(data.score) || 0) / total : 0;
+            document.getElementById('score-ring').style.setProperty('--p', Math.round(ratio * 100) + '%');
 
             var title = '继续加油';
-            if (data.score === 100) title = '满分通过！';
-            else if (data.score >= 80) title = '表现不错';
-            else if (data.score >= 60) title = '基础过关';
+            if (total > 0 && data.score >= total) title = '满分通过！';
+            else if (ratio >= 0.8) title = '表现不错';
+            else if (ratio >= 0.6) title = '基础过关';
             document.getElementById('result-title').textContent = title;
             document.getElementById('result-sub').textContent =
                 (data.category ? data.category.cert_name : '') + ' · 成绩已记入个人中心与排行榜';

@@ -96,8 +96,8 @@ def check_page_and_seed() -> None:
     assert (cloud["total_questions"], cloud["single_count"], cloud["multiple_count"]) == (100, 70, 30)
     assert (cloud["total_score"], cloud["pass_score"], cloud["duration_minutes"]) == (100, 80, 120)
     llm = rules["aliyun-acp-llm"]
-    assert (llm["total_questions"], llm["total_score"], llm["pass_score"]) == (75, 100, 80)
-    print("2) 预置 ACP 云计算 100 题（70+30）/120 分钟/80 分，ACP 大模型 75 题/80 分  ✅")
+    assert (llm["total_questions"], llm["total_score"], llm["pass_score"]) == (75, 75, 60)
+    print("2) 预置 ACP 云计算 100 题（70+30）/120 分钟/80 分，ACP 大模型 75 题/满分 75/60 分合格  ✅")
 
 
 def check_practice_flow() -> None:
