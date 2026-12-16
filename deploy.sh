@@ -190,6 +190,14 @@ n_syl = conn.execute("SELECT COUNT(*) AS c FROM cert_syllabi").fetchone()["c"]
 print("  大纲套数：%s（预期 >= 40，首次启动自动播种）" % n_syl)
 if n_syl < 40:
     print("  [WARN] 大纲少于 40 套，请检查 seed_syllabi 是否执行")
+
+n_banks = conn.execute("SELECT COUNT(*) AS c FROM question_banks").fetchone()["c"]
+n_bank_q = conn.execute("SELECT COUNT(*) AS c FROM bank_questions").fetchone()["c"]
+print("  题库：%s 套 / %s 题" % (n_banks, n_bank_q))
+if n_banks == 0:
+    print("  [WARN] 当前题库为空：题库存在 MySQL 数据卷里，不会随代码自动导入。")
+    print("         从测试环境迁移：测试环境执行 bash tools/export_banks.sh，")
+    print("         把 backups/banks-*.sql 传到生产后执行 bash tools/import_banks.sh <文件>")
 conn.close()
 print("  迁移校验通过")
 PY
