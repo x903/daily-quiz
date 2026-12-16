@@ -747,8 +747,16 @@ WITH totals AS (
 
 
 def _totals_cte(conn) -> str:
-    has_ledger = conn.execute("SELECT 1 FROM points_ledger LIMIT 1").fetchone()
-    return _LEDGER_TOTALS_CTE if has_ledger else _MONTH_TOTALS_CTE
+    """总榜口径（v2.7）：历史累计全种类积分。
+
+    每日答题、模拟考、按大纲练习全部通过 bump_ranking 累加进 rankings；
+    总榜始终取 rankings 月榜跨月聚合，避免 points_ledger 有旧链路数据时
+    丢掉模拟考 / 按大纲练习积分。仅当库里完全没有月榜数据时才回退积分流水。
+    """
+    has_month = conn.execute(
+        "SELECT 1 FROM rankings WHERE period_type = 'month' LIMIT 1"
+    ).fetchone()
+    return _MONTH_TOTALS_CTE if has_month else _LEDGER_TOTALS_CTE
 
 
 def top_ranking(period_type: str, limit: int = 10, when: Optional[date] = None) -> list[dict]:
@@ -912,75 +920,187 @@ def user_trend(user_id: int, days: int = 7) -> list[dict]:
     return out
 
 
+def _parse_scope(raw) -> dict:
+    """把场次 scope_json 解析为字典；为空或格式非法时返回空字典。"""
+    if isinstance(raw, dict):
+        return raw
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except (TypeError, ValueError):
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _int_score(value) -> int:
+    """把得分统一成整数分（模拟考 DECIMAL(6,2) 与每日答题 INT 同口径展示）。"""
+    try:
+        return int(round(float(value or 0)))
+    except (TypeError, ValueError):
+        return 0
+
+
 def list_user_records(user_id: int, limit: int = 50) -> list[dict]:
+    """合并「每日答题 + 模拟考 / 按大纲练习」已交卷记录，按完成时间倒序。
+
+    v2.7：个人中心「最近答题」「历史答题记录」不再只看 quiz_records；
+    bank_practice_sessions 里 status='submitted' 的场次同样计入，
+    并用 kind / kind_label 标注来源类型（daily / practice / syllabus）。
+    """
+    limit = max(1, int(limit))
     conn = _conn()
     try:
-        rows = conn.execute(
-            "SELECT id, category_id, cert_name, score, correct, total, duration, finished_at "
+        daily_rows = conn.execute(
+            "SELECT id, cert_name, score, correct, total, duration, finished_at "
             "FROM quiz_records WHERE user_id = ? ORDER BY finished_at DESC, id DESC LIMIT ?",
-            (int(user_id), int(limit)),
+            (int(user_id), limit),
         ).fetchall()
-        return [dict(r) for r in rows]
+        practice_rows = conn.execute(
+            "SELECT s.id, s.score, s.correct, s.total, s.duration, s.finished_at, "
+            "s.scope_json, b.name AS bank_name "
+            "FROM bank_practice_sessions s LEFT JOIN question_banks b ON b.id = s.bank_id "
+            "WHERE s.user_id = ? AND s.status = 'submitted' "
+            "ORDER BY s.finished_at DESC, s.id DESC LIMIT ?",
+            (int(user_id), limit),
+        ).fetchall()
     finally:
         conn.close()
 
+    out: list[dict] = []
+    for row in daily_rows:
+        item = dict(row)
+        out.append({
+            "id": int(item["id"]),
+            "kind": "daily",
+            "kind_label": "每日答题",
+            "cert_name": item.get("cert_name") or "每日答题",
+            "score": _int_score(item.get("score")),
+            "correct": int(item.get("correct") or 0),
+            "total": int(item.get("total") or 0),
+            "duration": int(item.get("duration") or 0),
+            "finished_at": item.get("finished_at") or "",
+        })
+    for row in practice_rows:
+        item = dict(row)
+        scope = _parse_scope(item.get("scope_json"))
+        is_syllabus = scope.get("type") == "syllabus"
+        out.append({
+            "id": int(item["id"]),
+            "kind": "syllabus" if is_syllabus else "practice",
+            "kind_label": "按大纲练习" if is_syllabus else "模拟考",
+            "cert_name": item.get("bank_name") or "模拟答题",
+            "score": _int_score(item.get("score")),
+            "correct": int(item.get("correct") or 0),
+            "total": int(item.get("total") or 0),
+            "duration": int(item.get("duration") or 0),
+            "finished_at": item.get("finished_at") or "",
+        })
+    out.sort(key=lambda x: (x["finished_at"], x["id"]), reverse=True)
+    return out[:limit]
+
 
 def user_stats(user_id: int) -> dict:
+    """个人中心统计（v2.7）：合并每日答题 + 模拟考 / 按大纲练习全部已交卷场次。
+
+    口径（与用户确认一致）：
+    - times：每日答题次数 + 模拟考/按大纲练习已交卷场次数；
+    - best：单次答题得分最大值（不按满分归一化，直接取原始分数）；
+    - avg_accuracy：合并后总答对题数 ÷ 总题数（按题加权）；
+    - exam_times：真实已交卷场次数（不再用 bank_exam_awards 的计分条数代替）。
+    """
     conn = _conn()
     try:
-        row = conn.execute(
+        daily = conn.execute(
             "SELECT COUNT(*) AS times, COALESCE(SUM(score), 0) AS points, "
-            "COALESCE(MAX(score), 0) AS best, COALESCE(AVG(accuracy), 0) AS avg_acc, "
+            "COALESCE(MAX(score), 0) AS best, "
             "COALESCE(SUM(correct), 0) AS correct, COALESCE(SUM(total), 0) AS total "
             "FROM quiz_records WHERE user_id = ?",
+            (int(user_id),),
+        ).fetchone()
+        practice = conn.execute(
+            "SELECT COUNT(*) AS times, COALESCE(MAX(score), 0) AS best, "
+            "COALESCE(SUM(correct), 0) AS correct, COALESCE(SUM(total), 0) AS total "
+            "FROM bank_practice_sessions WHERE user_id = ? AND status = 'submitted'",
             (int(user_id),),
         ).fetchone()
         # 模拟考积分单独记账（每题库每日一次），与每日答题的成绩分相加即为总积分，
         # 与排行榜 rankings.points 的口径保持一致。
         exam = conn.execute(
-            "SELECT COUNT(*) AS times, COALESCE(SUM(points), 0) AS points, "
-            "COALESCE(MAX(score), 0) AS best FROM bank_exam_awards WHERE user_id = ?",
+            "SELECT COALESCE(SUM(points), 0) AS points FROM bank_exam_awards WHERE user_id = ?",
             (int(user_id),),
         ).fetchone()
         days = conn.execute(
-            "SELECT COUNT(DISTINCT quiz_date) AS d FROM user_honors WHERE user_id = ?",
-            (int(user_id),),
-        ).fetchone()["d"]
-        cats = conn.execute(
-            "SELECT COUNT(DISTINCT cert_name) AS c FROM quiz_records WHERE user_id = ?",
-            (int(user_id),),
+            "SELECT COUNT(*) AS c FROM ("
+            "  SELECT DISTINCT substr(finished_at, 1, 10) AS d FROM quiz_records "
+            "  WHERE user_id = ? AND finished_at IS NOT NULL AND finished_at <> ''"
+            "  UNION"
+            "  SELECT DISTINCT substr(finished_at, 1, 10) AS d FROM bank_practice_sessions "
+            "  WHERE user_id = ? AND status = 'submitted' "
+            "  AND finished_at IS NOT NULL AND finished_at <> ''"
+            ") t",
+            (int(user_id), int(user_id)),
         ).fetchone()["c"]
-        return {
-            "times": int(row["times"]),
-            "points": int(row["points"]) + int(exam["points"]),
-            "best": int(row["best"]),
-            "avg_accuracy": float(row["avg_acc"] or 0),
-            "correct": int(row["correct"]),
-            "total": int(row["total"]),
-            "active_days": int(days),
-            "categories": int(cats),
-            "exam_times": int(exam["times"]),
-            "exam_best": int(exam["best"]),
-        }
+        cats = conn.execute(
+            "SELECT COUNT(*) AS c FROM ("
+            "  SELECT cert_name AS name FROM quiz_records WHERE user_id = ?"
+            "  UNION"
+            "  SELECT b.cert_path AS name FROM bank_practice_sessions s "
+            "  JOIN question_banks b ON b.id = s.bank_id "
+            "  WHERE s.user_id = ? AND s.status = 'submitted' "
+            "  AND b.cert_path IS NOT NULL AND b.cert_path <> ''"
+            ") t",
+            (int(user_id), int(user_id)),
+        ).fetchone()["c"]
     finally:
         conn.close()
+
+    daily_times = int(daily["times"] or 0)
+    practice_times = int(practice["times"] or 0)
+    correct_total = int(daily["correct"] or 0) + int(practice["correct"] or 0)
+    total_questions = int(daily["total"] or 0) + int(practice["total"] or 0)
+    practice_best = _int_score(practice["best"])
+    return {
+        "times": daily_times + practice_times,
+        "points": int(daily["points"] or 0) + int(exam["points"] or 0),
+        "best": max(int(daily["best"] or 0), practice_best),
+        "avg_accuracy": round(correct_total / total_questions, 4) if total_questions else 0.0,
+        "correct": correct_total,
+        "total": total_questions,
+        "active_days": int(days or 0),
+        "categories": int(cats or 0),
+        "daily_times": daily_times,
+        "exam_times": practice_times,
+        "exam_best": practice_best,
+    }
 
 
 def badges_for(user_id: int) -> list[dict]:
-    """根据答题记录推导荣誉徽章（无需额外表，规则集中在此）。"""
+    """根据答题记录推导荣誉徽章（无需额外表，规则集中在此）。
+
+    v2.7：满分王者按「单次答题全部答对（满分=该次题量）」判定——
+    选 10 题全对即满分 10 分，选 100 题全对即满分 100 分；
+    每日答题、模拟考、按大纲练习三类已交卷记录都计入。
+    """
     stats = user_stats(user_id)
     conn = _conn()
     try:
-        perfect = conn.execute(
+        perfect_daily = conn.execute(
             "SELECT COUNT(*) AS c FROM quiz_records "
-            "WHERE user_id = ? AND total > 0 AND correct = total",
+            "WHERE user_id = ? AND total > 0 AND correct >= total",
+            (int(user_id),),
+        ).fetchone()["c"]
+        perfect_practice = conn.execute(
+            "SELECT COUNT(*) AS c FROM bank_practice_sessions "
+            "WHERE user_id = ? AND status = 'submitted' AND total > 0 AND correct >= total",
             (int(user_id),),
         ).fetchone()["c"]
     finally:
         conn.close()
+    perfect = int(perfect_daily or 0) + int(perfect_practice or 0)
     defs = [
-        ("first_quiz", "初次登场", "完成第一次每日答题", stats["times"] >= 1),
-        ("perfect", "满分王者", "单次答题全部答对", int(perfect) >= 1),
+        ("first_quiz", "初次登场", "完成第一次答题", stats["times"] >= 1),
+        ("perfect", "满分王者", "单次答题全部答对（满分按该次题量计算）", perfect >= 1),
         ("points_500", "积分新星", "累计积分达到 500", stats["points"] >= 500),
         ("points_1000", "千分达人", "累计积分达到 1000", stats["points"] >= 1000),
         ("days_3", "坚持三天", "累计 3 天参与答题", stats["active_days"] >= 3),

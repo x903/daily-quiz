@@ -169,12 +169,12 @@
                 <div class="mini-stat">
                     <span>累计答题次数</span>
                     <b>{{ stats.times }}<em>次</em></b>
-                    {% if stats.exam_times %}<small>另有模拟考 {{ stats.exam_times }} 场</small>{% endif %}
+                    {% if stats.times %}<small>每日答题 {{ stats.daily_times }} 次 · 模拟考/按大纲 {{ stats.exam_times }} 场</small>{% endif %}
                 </div>
                 <div class="mini-stat">
                     <span>最高分</span>
                     <b>{{ stats.best }}<em>分</em></b>
-                    {% if stats.exam_times %}<small>模拟考最佳 {{ stats.exam_best }} 分</small>{% endif %}
+                    {% if stats.best %}<small>单次答题最高</small>{% endif %}
                 </div>
                 <div class="mini-stat">
                     <span>排行榜积分</span>
@@ -214,7 +214,7 @@
                 <li>
                     <span class="recent-score">{{ r.score }}<em>分</em></span>
                     <span class="recent-body">
-                        <b>{{ r.cert_name }}</b>
+                        <b><span class="kind-tag kind-{{ r.kind }}">{{ r.kind_label }}</span>{{ r.cert_name }}</b>
                         <em>{{ r.correct }}/{{ r.total }} 题 · {{ r.finished_at[5:16] }}</em>
                     </span>
                 </li>
@@ -252,12 +252,12 @@
     {% if records %}
     <div class="history-table">
         <div class="history-row history-head">
-            <span>时间</span><span>认证分类</span><span>得分</span><span>正确题数</span><span>用时</span>
+            <span>时间</span><span>类型 · 题库 / 认证</span><span>得分</span><span>正确题数</span><span>用时</span>
         </div>
         {% for r in records %}
         <div class="history-row">
             <span class="muted">{{ r.finished_at }}</span>
-            <span>{{ r.cert_name }}</span>
+            <span class="history-name"><span class="kind-tag kind-{{ r.kind }}">{{ r.kind_label }}</span>{{ r.cert_name }}</span>
             <span class="history-score">{{ r.score }}</span>
             <span>{{ r.correct }} / {{ r.total }}</span>
             <span>{{ '%02d:%02d'|format(r.duration // 60, r.duration % 60) }}</span>
@@ -267,7 +267,7 @@
     {% else %}
     <div class="empty-box">
         <h3>还没有答题记录</h3>
-        <p class="muted">完成第一次每日答题，这里就会出现积分、徽章与排名。</p>
+        <p class="muted">完成第一次答题（每日答题 / 模拟考 / 按大纲练习），这里就会出现积分、徽章与排名。</p>
         <a class="btn btn-sm" href="{{ url_for('site.daily_quiz_page') }}">开始答题</a>
     </div>
     {% endif %}

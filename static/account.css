@@ -285,3 +285,13 @@ body.modal-open { overflow: hidden; }
     .recover-card { padding: 22px 18px; }
     .steps { font-size: 11px; }
 }
+
+/* ---------- 答题类型标签（v2.7：每日答题 / 模拟考 / 按大纲练习） ---------- */
+.kind-tag {
+    display: inline-block; margin-right: 6px; padding: 1px 7px; border-radius: 999px;
+    font-size: 11px; font-weight: 600; line-height: 1.6; vertical-align: 1px; white-space: nowrap;
+}
+.kind-daily { background: #eef4ff; color: #2f5fb3; }
+.kind-practice { background: #eaf7f0; color: #1f7a4d; }
+.kind-syllabus { background: #fff3e3; color: #9a5b0a; }
+.history-name { min-width: 0; line-height: 1.5; }
