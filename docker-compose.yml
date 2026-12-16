@@ -169,7 +169,6 @@ services:
       SMS_WEBHOOK_TOKEN: ${SMS_WEBHOOK_TOKEN:-}
     ports:
       - "${WEB_PORT:-5000}:5000"
-      - "8080:5000"
     volumes:
       # 首页广告 Banner 图片：重建容器后管理员上传的素材不丢失
       - banner_uploads:/app/static/uploads/banners
