@@ -124,6 +124,11 @@ def check_public_views() -> None:
     assert "官方大纲" in html and "syllabus-module" in html, "认证页缺少大纲模块"
     detail = client.get("/cert/" + HCIA_PATH + "/syllabus").get_data(as_text=True)
     assert "H12-811" in detail and "V2.0" in detail and "按大纲刷题" in detail
+    assert 'class="syl-layout"' in detail
+    # 大纲页为「目录 + 主内容」两栏，禁止再出现空的第三列导致右侧留白
+    css = (Path(__file__).resolve().parent / "static" / "practice.css").read_text(encoding="utf-8")
+    assert ".syl-layout { display: grid; grid-template-columns: 232px minmax(0, 1fr);" in css
+    assert "grid-template-columns: 232px minmax(0, 1fr) 300px" not in css
     assert client.get("/cert/" + HCIA_PATH + "/practice?scope=syllabus").status_code == 200
     sitemap = client.get("/sitemap.xml").get_data(as_text=True)
     assert "/cert/" + HCIA_PATH + "/syllabus" in sitemap

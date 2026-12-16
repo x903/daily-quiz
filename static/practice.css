@@ -406,7 +406,7 @@
 .syl-history-notice strong { color: #a35c08; }
 .syl-history-notice a { color: var(--primary-d); font-weight: 600; }
 
-.syl-layout { display: grid; grid-template-columns: 232px minmax(0, 1fr) 300px; gap: 22px; align-items: start; }
+.syl-layout { display: grid; grid-template-columns: 232px minmax(0, 1fr); gap: 22px; align-items: start; }
 .syl-toc {
     position: sticky; top: 16px; background: var(--card); border: 1px solid var(--line);
     border-radius: 14px; padding: 16px 14px; box-shadow: var(--shadow);
