@@ -791,6 +791,29 @@ v1.2 在题库之上增加「认证 → 大纲 → 知识域 → 知识点」四
 
 回归测试：`python test_profile_records_v27.py`；PRD：`docs/个人中心答题记录合并与榜单口径-PRD-v2.7.md`。
 
+
+## 十·四、蓝紫渐变视觉主题 v2.8
+
+按参考图（白底通透 + 蓝紫渐变）完成全站换肤，不改布局尺寸、信息结构与业务逻辑：
+
+- **Design Tokens（`static/style.css`）**：`--primary: #4d63f6`、`--primary-d: #3a4be0`、`--primary-2: #8b5cf6`、
+  `--bg: #f6f7fc`；新增 `--grad-brand`（主按钮/Logo/冲榜/当前题）、`--grad-title`（首页 H1 与关键数字）、
+  `--grad-soft`（Hero 与浅底块）、`--grad-avatar`、`--brand-soft / --brand-soft-2 / --brand-line /
+  --brand-line-strong`、`--shadow-brand`。`body` 叠加三层径向蓝紫光晕（仅首屏、纯 CSS、无图片请求）。
+- **顶栏（方案 A）**：白色毛玻璃 + 深色文字 + `border-bottom`；Logo 改渐变块；未登录「登录」白底描边、
+  「注册」渐变按钮；下拉子菜单白底淡紫蓝描边；已登录用户态改深色文字 + 淡紫蓝 hover 底。
+- **首页**：Hero 主标题与统计数字蓝紫渐变文字（`@supports` 回退 `--primary-d`）；主按钮渐变 + 光晕、
+  次按钮白底描边；每日一句条白底淡紫蓝描边、引号改紫；榜单标题渐变竖条、冲榜按钮渐变；分类/面试卡 hover 描边加亮。
+- **答题 / 练习 / 结果 / 大纲 / 面试**：进度条、当前题、步骤点、揭晓按钮改渐变；选项选中/已答/未答统一
+  淡紫蓝三态；分数环中心数字渐变；大纲详情页横幅改深蓝紫渐变。正确/错误/警告与金/银/铜奖牌等语义色保持不变。
+- **个人中心 / 登录**：头像 `--grad-avatar`、资料头图 `--grad-soft`；记录类型标签「每日答题」改淡紫蓝，
+  模拟考/大纲练习保留原绿/黄；趋势图与密码强度条同步新主色。
+- **后台隔离**：`static/admin/admin.css` 未改；`body.admin-shell .btn, body.login-body .btn { box-shadow: none; }`
+  防止主按钮渐变投影串入后台；`meta theme-color` 改为 `#4d63f6`，`favicon.svg` 改三段蓝紫渐变。
+
+回归测试：`python test_theme_v28.py`（另全部既有 35 个测试通过）；PRD 与原型：
+`docs/视觉主题蓝紫渐变升级-PRD-v2.8.md`、`docs/原型-v2.8-蓝紫渐变主题.html`。
+
 ## 十一、故障排查
 
 **`BLOB, TEXT ... can't have a default value`（MySQL 1101）**

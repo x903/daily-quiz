@@ -489,7 +489,7 @@
         var area = line + ' L' + pts[pts.length - 1].x.toFixed(1) + ' ' + (H - padB) +
             ' L' + pts[0].x.toFixed(1) + ' ' + (H - padB) + ' Z';
         var dots = pts.map(function (p) {
-            return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="3" fill="#3b6ef5"></circle>';
+            return '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="3" fill="#4d63f6"></circle>';
         }).join('');
         var labels = pts.map(function (p, i) {
             if (i !== 0 && i !== pts.length - 1) return '';
@@ -500,15 +500,15 @@
             // 0 分的日子不标注数字，避免一排 0 糊在轴线上
             if (!p.d.points && i !== pts.length - 1) return '';
             return '<text x="' + p.x.toFixed(1) + '" y="' + (p.y - 8).toFixed(1) +
-                '" font-size="10" fill="#2f59c7" text-anchor="middle">' + p.d.points + '</text>';
+                '" font-size="10" fill="#3a4be0" text-anchor="middle">' + p.d.points + '</text>';
         }).join('');
         target.innerHTML =
             '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" height="100%" role="img" aria-label="近 7 天积分趋势">' +
             '<defs><linearGradient id="trendFill" x1="0" y1="0" x2="0" y2="1">' +
-            '<stop offset="0%" stop-color="#3b6ef5" stop-opacity="0.22"/>' +
-            '<stop offset="100%" stop-color="#3b6ef5" stop-opacity="0"/></linearGradient></defs>' +
+            '<stop offset="0%" stop-color="#4d63f6" stop-opacity="0.22"/>' +
+            '<stop offset="100%" stop-color="#8b5cf6" stop-opacity="0"/></linearGradient></defs>' +
             '<path d="' + area + '" fill="url(#trendFill)"></path>' +
-            '<path d="' + line + '" fill="none" stroke="#3b6ef5" stroke-width="2" stroke-linejoin="round"></path>' +
+            '<path d="' + line + '" fill="none" stroke="#4d63f6" stroke-width="2" stroke-linejoin="round"></path>' +
             dots + values + labels + '</svg>';
     }
 })();

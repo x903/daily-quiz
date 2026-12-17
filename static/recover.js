@@ -115,7 +115,7 @@
             { width: '0%', color: '#e5eaf2', text: '8-16 位，需同时包含字母和数字' },
             { width: '25%', color: '#e05252', text: '强度：弱' },
             { width: '50%', color: '#e6a23c', text: '强度：中' },
-            { width: '75%', color: '#3b6ef5', text: '强度：较强' },
+            { width: '75%', color: '#4d63f6', text: '强度：较强' },
             { width: '100%', color: '#2f9e5f', text: '强度：强' }
         ];
 
