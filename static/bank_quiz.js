@@ -316,6 +316,28 @@
         }
     }
 
+    // 换一批题：按当前范围/题型/题量重新组卷，得到全新随机题目。
+    // 大纲场次沿用 syllabusScope 重新POST /sessions；普通题库走 restart。
+    async function redraw() {
+        var sessionNew;
+        if (syllabusScope) {
+            var scoped = await api('/sessions', {
+                method: 'POST',
+                body: JSON.stringify({ scope: syllabusScope, cert_path: bank.cert_path || '' })
+            });
+            sessionNew = scoped.session || scoped;
+        } else {
+            sessionNew = await api('/banks/' + encodeURIComponent(bank.slug) + '/start', {
+                method: 'POST',
+                body: JSON.stringify({ restart: true })
+            });
+        }
+        updateUrl('');
+        sessionToken = '';
+        handleSession(sessionNew);
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
     function handleSession(session) {
         if (!session) {
             showError('试卷数据为空');
@@ -541,32 +563,17 @@
         }
         var retryBtn = byId('result-retry');
         if (retryBtn) {
-            retryBtn.addEventListener('click', async function () {
-                retryBtn.disabled = true;
-                retryBtn.textContent = '正在准备…';
-                try {
-                    var sessionNew;
-                    if (syllabusScope) {
-                        var scoped = await api('/sessions', {
-                            method: 'POST',
-                            body: JSON.stringify({ scope: syllabusScope, cert_path: bank.cert_path || '' })
-                        });
-                        sessionNew = scoped.session || scoped;
-                    } else {
-                        sessionNew = await api('/banks/' + encodeURIComponent(bank.slug) + '/start', {
-                            method: 'POST',
-                            body: JSON.stringify({ restart: true })
-                        });
+                retryBtn.addEventListener('click', async function () {
+                    retryBtn.disabled = true;
+                    retryBtn.textContent = '正在准备…';
+                    try {
+                        await redraw();
+                    } catch (err) {
+                        retryBtn.disabled = false;
+                        retryBtn.textContent = '重新练习';
+                        alert(err.message || '暂时无法重新练习');
                     }
-                    updateUrl('');
-                    handleSession(sessionNew);
-                    window.scrollTo({ top: 0, behavior: 'smooth' });
-                } catch (err) {
-                    retryBtn.disabled = false;
-                    retryBtn.textContent = '重新练习';
-                    alert(err.message || '暂时无法重新练习');
-                }
-            });
+                });
         }
         window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -578,6 +585,23 @@
     byId('q-next').addEventListener('click', function () { goTo(state.index + 1); });
     byId('q-submit').addEventListener('click', openConfirm);
     byId('sheet-submit').addEventListener('click', openConfirm);
+    var redrawBtn = byId('sheet-redraw');
+    if (redrawBtn) {
+        redrawBtn.addEventListener('click', async function () {
+            if (!state.session || state.session.status !== 'ongoing') return;
+            if (!window.confirm('换一批题会放弃当前答题进度，并按相同范围重新随机抽题。确定继续？')) return;
+            redrawBtn.disabled = true;
+            redrawBtn.textContent = '正在换题…';
+            try {
+                await redraw();
+            } catch (err) {
+                alert(err.message || '暂时无法换题，请稍后重试');
+            } finally {
+                redrawBtn.disabled = false;
+                redrawBtn.textContent = '换一批题';
+            }
+        });
+    }
     byId('confirm-cancel').addEventListener('click', closeConfirm);
     byId('confirm-submit').addEventListener('click', function () { doSubmit('manual'); });
     byId('submit-confirm').addEventListener('click', function (e) {

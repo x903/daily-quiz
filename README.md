@@ -903,6 +903,8 @@ docker compose exec -T web python tools/load_syllabus_banks.py
 
 **抽题随机性**：大纲组卷（`syllabus.resolve_scope`）先按权重随机抽题，再对最终题目顺序做随机打乱
 （`random.SystemRandom().shuffle`），每次答题的题目集合与顺序都不同；每日答题与题库练习原本即为随机抽取。
+答题页 URL 带 `?session=<token>`，刷新或重进会**续答同一场次**（题目相同，属预期行为）；
+要换一批题请点答题卡下方的「换一批题」按钮，它会按当前范围/题型/题量重新随机组卷并放弃本场进度。
 
 自检命令：
 
