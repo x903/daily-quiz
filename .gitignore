@@ -79,6 +79,8 @@ desktop.ini
 *.sqlite3
 data/*.db
 data/*.db-*
+# 按大纲分类题库的 11MB 生成产物，可用 tools/generate_syllabus_banks.py 随时重建
+data/syllabus_banks.json
 
 # ============================================================================
 # 日志 / 临时文件 / 导出物

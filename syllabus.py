@@ -2247,8 +2247,13 @@ def resolve_scope(scope: dict, cert_path: str = "") -> dict:
         bank = _theme_bank(conn, syllabus_id)
 
         # 排序：知识域 sort_order → 节点 sort_order → 题号
+        # 先按 知识域 → 节点 → 题号 稳定排序，保证统计口径与题目覆盖结构一致；
+        # 再对最终题目顺序做随机打乱：否则题号升序会让同一知识域的题总连在一起、
+        # 且每次呈现顺序固定，给用户"抽题不随机"的观感。抽哪些题本就随机，
+        # 这里只调整呈现顺序，不影响覆盖面、题型比例与 scope_json 统计。
         selected.sort(key=lambda item: (item["d_order"], item["n_order"], item["question_id"]))
         question_ids = [item["question_id"] for item in selected]
+        random.SystemRandom().shuffle(question_ids)
 
         applied = {d["code"]: 0 for d in picked_domains}
         for item in selected:

@@ -878,3 +878,35 @@ python test_seo.py                                  # 8 组 SEO 断言
 curl -s https://你的域名/sitemap.xml | head -20
 curl -sI https://你的域名/cert/aliyun/acp/cloud | grep -iE "canonical|x-robots|content-encoding"
 ```
+
+## 十·五、按大纲分类题库（事实驱动生成）
+
+为本地测试提供「按认证大纲知识域分类」的题库：40 个认证 / 249 个知识域 / 每域 50 题，共 12450 题。
+每个认证生成一个独立题库（slug `syllabus-grid-{syllabus_id}`），题目挂到对应大纲知识点（`syllabus_node_id`），
+大纲练习（`/cert/<...>/practice`）会自动选用它作为主题库。
+
+**题型约定**：只生成**单选题**（选正确 / 选错误）和**多选题**（选所有正确项），**不生成判断题**。
+事实库在 `tools/facts/themes.py`（按技术主题编写的正确 / 错误陈述对），生成器从陈述派生选项与解析，
+答案可判定、可追溯。这批题用于跑通「按大纲分类 → 抽题 → 练习 → 判分」全链路；上线前建议人工抽检专业细节。
+
+**生成与写库**：
+
+```bash
+# 1) 生成数据（写 data/syllabus_banks.json）
+python tools/generate_syllabus_banks.py
+
+# 2) 写入网站实际使用的 MySQL：把脚本与数据拷进 web 容器后执行（幂等，重复执行会清空旧题再重建）
+docker compose cp tools/load_syllabus_banks.py web:/app/tools/load_syllabus_banks.py
+docker compose cp data/syllabus_banks.json    web:/app/data/syllabus_banks.json
+docker compose exec -T web python tools/load_syllabus_banks.py
+```
+
+**抽题随机性**：大纲组卷（`syllabus.resolve_scope`）先按权重随机抽题，再对最终题目顺序做随机打乱
+（`random.SystemRandom().shuffle`），每次答题的题目集合与顺序都不同；每日答题与题库练习原本即为随机抽取。
+
+自检命令：
+
+```bash
+python test_syllabus_bank_v28.py     # 无判断题 + 抽题随机 回归
+python test_syllabus.py              # 按大纲组卷既有回归
+```
