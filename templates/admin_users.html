@@ -7,7 +7,7 @@
 {% if users %}
     <table class="table">
         <thead>
-            <tr><th>ID</th><th>用户名</th><th>角色</th><th>答题次数</th><th>平均正确率</th><th>错题数</th><th>注册时间</th></tr>
+            <tr><th>ID</th><th>用户名</th><th>角色</th><th>答题次数</th><th>平均正确率</th><th>错题数</th><th>注册时间</th><th>最近登录</th></tr>
         </thead>
         <tbody>
             {% for u in users %}
@@ -18,9 +18,10 @@
                         <span class="role-badge role-{{ u.role }}">{{ '管理员' if u.role == 'admin' else '用户' }}</span>
                     </td>
                     <td>{{ u.record_count }}</td>
-                    <td>{% if u.avg_accuracy is not none %}{{ '%.1f' % u.avg_accuracy }}%{% else %}—{% endif %}</td>
+                    <td>{% if u.avg_accuracy is not none %}{{ '%.1f' % (u.avg_accuracy * 100) }}%{% else %}—{% endif %}</td>
                     <td>{{ u.wrong_count }}</td>
                     <td class="muted">{{ u.created_at }}</td>
+                    <td class="muted">{{ u.last_login_at or '—' }}</td>
                 </tr>
             {% endfor %}
         </tbody>

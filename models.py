@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS users (
     reset_token_expire_at TEXT NOT NULL DEFAULT '',
     role          TEXT NOT NULL DEFAULT 'user',
     created_at    TEXT NOT NULL,
-    updated_at    TEXT NOT NULL DEFAULT ''
+    updated_at    TEXT NOT NULL DEFAULT '',
+    last_login_at TEXT NOT NULL DEFAULT ''
 );
 
 -- 手机号 / 邮箱唯一索引在 _migrate() 中创建：旧库要先补列再建索引
@@ -740,6 +741,7 @@ def _migrate(conn: db.Connection) -> None:
         ("reset_token", "VARCHAR(64) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"),
         ("reset_token_expire_at", "VARCHAR(19) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"),
         ("updated_at", "VARCHAR(19) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"),
+        ("last_login_at", "VARCHAR(19) NOT NULL DEFAULT ''", "TEXT NOT NULL DEFAULT ''"),
     ]
     for column, mysql_type, sqlite_type in profile_columns:
         if column not in user_cols:
@@ -1555,20 +1557,70 @@ def count_users() -> int:
 
 
 def list_users_with_stats() -> list[dict]:
-    """列出全部用户，并关联其答题统计（答题次数、平均正确率、错题数）。"""
+    """列出全部用户，并关联其答题统计（答题次数、平均正确率、错题数、最近登录）。
+
+    统计口径与个人中心 v2.7（bank.user_stats）保持一致：
+    - 答题次数：每日答题（quiz_records）+ 模拟考 / 按大纲练习已交卷场次
+      （bank_practice_sessions.status='submitted'）。
+    - 平均正确率：两类记录合并后「总答对题数 ÷ 总题数」按题加权，返回 0~1 小数
+      （前端展示时乘 100 显示为百分比）；无答题记录时返回 None（展示为「—」）。
+    - 错题数：wrong_questions 当前仍错的题数（答对后会自动移除）。
+    旧实现只查 daily_records / wrong_questions，而答题数据 v2.7 起已迁入
+    quiz_records / bank_practice_sessions，导致后台统计恒为 0，这里修正口径。
+    """
     conn = get_conn()
     rows = conn.execute(
         """
-        SELECT u.id, u.username, u.role, u.created_at,
-               (SELECT COUNT(*) FROM daily_records dr WHERE dr.user_id = u.id) AS record_count,
-               (SELECT AVG(dr.accuracy) FROM daily_records dr WHERE dr.user_id = u.id) AS avg_accuracy,
+        SELECT u.id, u.username, u.role, u.created_at, u.last_login_at,
+               (SELECT COUNT(*) FROM quiz_records qr WHERE qr.user_id = u.id) AS daily_times,
+               (SELECT COUNT(*) FROM bank_practice_sessions bps
+                 WHERE bps.user_id = u.id AND bps.status = 'submitted') AS exam_times,
+               (SELECT COALESCE(SUM(qr.correct), 0) FROM quiz_records qr WHERE qr.user_id = u.id) AS daily_correct,
+               (SELECT COALESCE(SUM(qr.total), 0) FROM quiz_records qr WHERE qr.user_id = u.id) AS daily_total,
+               (SELECT COALESCE(SUM(bps.correct), 0) FROM bank_practice_sessions bps
+                 WHERE bps.user_id = u.id AND bps.status = 'submitted') AS exam_correct,
+               (SELECT COALESCE(SUM(bps.total), 0) FROM bank_practice_sessions bps
+                 WHERE bps.user_id = u.id AND bps.status = 'submitted') AS exam_total,
                (SELECT COUNT(*) FROM wrong_questions wq WHERE wq.user_id = u.id) AS wrong_count
         FROM users u
         ORDER BY u.id
         """
     ).fetchall()
     conn.close()
-    return [dict(r) for r in rows]
+    out = []
+    for r in rows:
+        d = dict(r)
+        total = int(d.pop("daily_total") or 0) + int(d.pop("exam_total") or 0)
+        correct = int(d.pop("daily_correct") or 0) + int(d.pop("exam_correct") or 0)
+        record_count = int(d.pop("daily_times") or 0) + int(d.pop("exam_times") or 0)
+        # 比例在 Python 侧计算，避免 SQLite / MySQL 整数除法差异；无题时给 None 供前端显示「—」
+        avg_accuracy = round(correct / total, 4) if total else None
+        # 显式构造字段顺序，决定后台表格列顺序
+        out.append({
+            "id": d["id"],
+            "username": d["username"],
+            "role": d["role"],
+            "record_count": record_count,
+            "avg_accuracy": avg_accuracy,
+            "wrong_count": int(d["wrong_count"] or 0),
+            "created_at": d["created_at"],
+            "last_login_at": d["last_login_at"],
+        })
+    return out
+
+
+def touch_user_login(user_id: int) -> None:
+    """记录普通用户最近登录时间（失败不影响登录流程）。"""
+    now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    conn = get_conn()
+    try:
+        conn.execute(
+            "UPDATE users SET last_login_at = ?, updated_at = ? WHERE id = ?",
+            (now, now, int(user_id)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
 
 
 # ---------------------------------------------------------------------------

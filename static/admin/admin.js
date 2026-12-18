@@ -373,7 +373,8 @@
         var r = await api('/users');
         view.innerHTML = '<div class="card"><h2>普通用户（users 表）</h2>' + genericTable(r.data.users, {
             username: '用户名', role: '角色', record_count: '答题次数',
-            avg_accuracy: '平均正确率', wrong_count: '错题数', created_at: '注册时间'
+            avg_accuracy: '平均正确率', wrong_count: '错题数',
+            created_at: '注册时间', last_login_at: '最近登录'
         }) + '</div>' +
         '<div class="card"><h2>管理员账号（admins 表）</h2>' +
         '<p class="hint">重置他人密码需要输入你自己的密码确认；被重置的账号在其他设备上的登录会立即失效。</p>' +

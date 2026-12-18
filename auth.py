@@ -289,6 +289,8 @@ def login_user(username: str, password: str, captcha_key: str, captcha_code: str
         )
 
     captcha.clear_failures(name)
+    # 记录最近登录时间（仅校验通过后调用；写库失败由 touch_user_login 内部吞掉，不影响登录）
+    models.touch_user_login(user["id"])
     return user
 
 

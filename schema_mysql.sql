@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS users (
     `role`          VARCHAR(16)  NOT NULL DEFAULT 'user',
     `created_at`    VARCHAR(19)  NOT NULL,
     `updated_at`    VARCHAR(19)  NOT NULL DEFAULT '' COMMENT '资料最后更新时间',
+    `last_login_at` VARCHAR(19)  NULL COMMENT '最近登录时间',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_users_username` (`username`),
     UNIQUE KEY `uk_users_phone` (`phone`),
